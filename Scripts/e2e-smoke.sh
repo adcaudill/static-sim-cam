@@ -62,9 +62,9 @@ wait_color() {
     return 1
 }
 
-launch() {  # launch [FIXTURE_PIXEL_FORMAT] [FIXTURE_CAPTURE_PHOTO] [FIXTURE_POSITION]
+launch() {  # launch [FIXTURE_PIXEL_FORMAT] [FIXTURE_CAPTURE_PHOTO] [FIXTURE_POSITION] [FIXTURE_WIRING]
     SIMCTL_CHILD_FIXTURE_PIXEL_FORMAT="${1:-}" SIMCTL_CHILD_FIXTURE_CAPTURE_PHOTO="${2:-}" \
-    SIMCTL_CHILD_FIXTURE_POSITION="${3:-}" \
+    SIMCTL_CHILD_FIXTURE_POSITION="${3:-}" SIMCTL_CHILD_FIXTURE_WIRING="${4:-}" \
         "$BIN" launch "$BUNDLE" --device "$UDID" --grant-camera >/dev/null
     rm -f "$(status_file)"
 }
@@ -112,6 +112,22 @@ done
 launch "" "" front
 wait_field device "Static Sim Cam (Front)" && wait_color "#11AA55" \
     && pass "front camera (discovery session) shows the front source" || fail "front camera"
+
+# --- Manually wired session ------------------------------------------------------
+# addInput/OutputWithNoConnections + AVCaptureConnection(inputPorts:output:) +
+# addConnection, as VisionCamera 5 and multi-output apps do. Photo capture also
+# goes through the manual photo connection.
+"$BIN" set qr:manual-wiring --device "$UDID" --width 640 --height 480 >/dev/null
+launch "" 1 "" manual
+wait_field device "Static Sim Cam (Back)" && [ -z "$(field wiringError)" ] \
+    && pass "manual wiring: connections built from the input's ports" \
+    || fail "manual wiring: '$(field wiringError)'"
+f1="$(field frames)"; sleep 1; f2="$(field frames)"
+[ "${f2:-0}" -gt "${f1:-0}" ] && pass "manual wiring: video frames arrive" || fail "manual wiring: no frames"
+wait_field code "org.iso.QRCode:manual-wiring" && pass "manual wiring: metadata via the metadata port" \
+    || fail "manual wiring: metadata"
+wait_field photoEvents "begin,will,did,processed,finished" && pass "manual wiring: photo capture" \
+    || fail "manual wiring: photo capture"
 
 # --- Photo capture ------------------------------------------------------------
 "$BIN" set solid:#CC3366 --device "$UDID" --width 1200 --height 900 >/dev/null

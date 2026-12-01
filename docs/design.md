@@ -100,6 +100,40 @@ that file: device names, frame flow, exact centre colour per pixel format,
 metadata for generated and detected codes, front camera, photo delegate
 sequence and photo content.
 
+### Manually wired sessions
+
+Some apps (VisionCamera 5, multi-output apps) build the graph themselves:
+`addInputWithNoConnections`, `addOutputWithNoConnections`, then
+`AVCaptureConnection(inputPorts:output:)` or
+`(inputPort:videoPreviewLayer:)` and `addConnection`. To support that:
+
+- `SSCDeviceInput` exposes `SSCInputPort`s for video and metadata objects.
+- The connection initialisers return an `SSCConnection` carrying those ports.
+- `canAddConnection`/`addConnection`/`removeConnection` attach it to its
+  output or preview layer.
+- The `…WithNoConnections` variants no longer create automatic connections.
+
+**Replaced allocations.** When an `-init` hook returns a fake instead of
+`self`, ARC releases the original allocation, and AVFoundation's `-dealloc`
+then runs on an object that was never initialised. For connections this
+crashed. `SSCDiscardUninitialized` re-classes such objects to an ivar-less
+subclass that deallocates through `NSObject`.
+
+### Orientation model (open decision)
+
+Frames are delivered upright, exactly as configured. Real cameras deliver
+landscape sensor pixels and express orientation separately (connection
+rotation for video buffers, EXIF for photos). Libraries written for hardware
+can mis-handle upright frames. expo-camera's photo crop is the first confirmed
+case (see `Compat/README.md`). Options:
+
+1. Keep upright delivery and document library quirks.
+2. Emulate the sensor convention for photos only: pixels in sensor
+   orientation plus the matching EXIF tag. The image still looks like the
+   configured frame once displayed.
+3. Emulate it everywhere, including rotating video buffers per the
+   connection's `videoRotationAngle` as hardware does.
+
 ### Not yet covered
 
 - `UIImagePickerController` camera UI.

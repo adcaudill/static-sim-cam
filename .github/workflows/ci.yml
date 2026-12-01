@@ -1,9 +1,41 @@
 name: CI
 
+# Runs only when something that affects the build or its tests changes. This
+# is an allowlist on purpose: docs, README, LICENSE, compat apps (Compat/, which
+# have their own nightly workflow) and anything new stay out unless listed here.
+# Note: if this workflow is ever made a required check, PRs touching none of
+# these paths will wait on a check that never runs.
 on:
   push:
     branches: [main]
+    paths:  # keep in sync with pull_request.paths
+      - "Sources/**"
+      - "Tests/**"
+      - "Injected/**"
+      - "Fixtures/**"
+      - "Scripts/**"
+      - "Makefile"
+      - "Package.swift"
+      - "Package.resolved"
+      - ".github/workflows/ci.yml"
   pull_request:
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Injected/**"
+      - "Fixtures/**"
+      - "Scripts/**"
+      - "Makefile"
+      - "Package.swift"
+      - "Package.resolved"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+# A newer push to the same PR makes an in-flight run pointless; cancel it.
+# Runs on main are never cancelled, so every merge gets a complete result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Two jobs on separate runners so the slow simulator boot (~4 min) doesn't
 # serialise behind the unit tests and release build. Both need an image with
@@ -48,11 +80,8 @@ jobs:
       - name: Boot simulator
         id: sim
         run: |
-          UDID=$(xcrun simctl list devices available --json \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
+          udid="$(Scripts/ci-boot-simulator.sh)"  # assigned first so a failure fails the step
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
       # Reuses the builds above (make skips up-to-date targets).
       - name: End-to-end smoke

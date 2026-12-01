@@ -1,0 +1,5 @@
+# expo-camera crops photos assuming real-hardware buffers (landscape sensor
+# pixels + EXIF orientation). static-sim-cam delivers upright pixels, so a
+# portrait app gets a landscape strip (e.g. 1440x664). Pending a decision on
+# emulating sensor orientation; see Compat/README.md.
+photo-orientation

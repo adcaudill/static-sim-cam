@@ -75,6 +75,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     var centerHex = "-"
     var code = "-"
     var pixelFormat = "-"
+    var wiringError = ""
     private var codeSeenAt = Date.distantPast
 
     private let queue = DispatchQueue(label: "fixture.camera")
@@ -86,7 +87,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             // A code not reported for 1 s has left the frame.
             "device": deviceName, "frames": frameCount, "center": centerHex,
             "code": currentCode,
-            "pixelFormat": pixelFormat,
+            "pixelFormat": pixelFormat, "wiringError": wiringError,
             "photo": photo, "photoEvents": photoEvents.joined(separator: ","),
             "running": session.isRunning,
         ]
@@ -110,10 +111,31 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             return
         }
         deviceName = device.localizedName
+        // FIXTURE_WIRING=manual wires the graph by hand, as VisionCamera and
+        // multi-output apps do: inputs/outputs without automatic connections,
+        // then AVCaptureConnection(inputPorts:output:) + addConnection.
+        let manual = ProcessInfo.processInfo.environment["FIXTURE_WIRING"] == "manual"
         queue.async { [self] in
             session.beginConfiguration()
+            var cameraInput: AVCaptureDeviceInput?
             if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
-                session.addInput(input)
+                if manual { session.addInputWithNoConnections(input) } else { session.addInput(input) }
+                cameraInput = input
+            }
+            func add(_ output: AVCaptureOutput, port mediaType: AVMediaType) {
+                guard session.canAddOutput(output) else { return }
+                guard manual else { session.addOutput(output); return }
+                session.addOutputWithNoConnections(output)
+                guard let port = cameraInput?.ports.first(where: { $0.mediaType == mediaType }) else {
+                    wiringError = "no \(mediaType.rawValue) port on input"
+                    return
+                }
+                let connection = AVCaptureConnection(inputPorts: [port], output: output)
+                if session.canAddConnection(connection) {
+                    session.addConnection(connection)
+                } else {
+                    wiringError = "cannot add \(mediaType.rawValue) connection"
+                }
             }
             let video = AVCaptureVideoDataOutput()
             // FIXTURE_PIXEL_FORMAT=420f|420v|default exercises the YCbCr paths.
@@ -126,18 +148,15 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             default: video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             }
             video.setSampleBufferDelegate(self, queue: queue)
-            if session.canAddOutput(video) { session.addOutput(video) }
+            add(video, port: .video)
 
             let metadata = AVCaptureMetadataOutput()
-            if session.canAddOutput(metadata) {
-                session.addOutput(metadata)
-                metadata.setMetadataObjectsDelegate(self, queue: .main)
-                metadata.metadataObjectTypes = metadata.availableMetadataObjectTypes
-            }
-            if session.canAddOutput(photoOutput) {
-                session.addOutput(photoOutput)
-                photoOutput.maxPhotoQualityPrioritization = .speed
-            }
+            add(metadata, port: .metadataObject)
+            metadata.setMetadataObjectsDelegate(self, queue: .main)
+            metadata.metadataObjectTypes = metadata.availableMetadataObjectTypes
+
+            add(photoOutput, port: .video)
+            photoOutput.maxPhotoQualityPrioritization = .speed
             session.commitConfiguration()
             session.startRunning()
         }

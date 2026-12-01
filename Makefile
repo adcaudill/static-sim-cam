@@ -3,29 +3,47 @@
 PREFIX ?= /usr/local
 BUILD  := build
 
+# Build outputs are real file targets with source dependencies, so targets
+# that need them (privacy, e2e, install) reuse an up-to-date build instead of
+# recompiling it.
+CLI_BIN     := $(BUILD)/bin/static-sim-cam
+DYLIB       := $(BUILD)/lib/static-sim-cam/libStaticSimCam.dylib
+FIXTURE     := $(BUILD)/fixture.stamp
+
+CLI_SRCS     := Package.swift $(wildcard Package.resolved) $(shell find Sources -type f)
+DYLIB_SRCS   := $(shell find Sources/SSCRender Injected -type f)
+FIXTURE_SRCS := $(shell find Fixtures/FixtureApp/Sources -type f) Fixtures/FixtureApp/project.yml
+
 # Mirrors the installed layout: bin/static-sim-cam + lib/static-sim-cam/libStaticSimCam.dylib,
 # which is where the CLI looks for the dylib relative to itself.
 build: cli dylib
+cli: $(CLI_BIN)
+dylib: $(DYLIB)
+fixture: $(FIXTURE)
 
-cli:
+$(CLI_BIN): $(CLI_SRCS)
 	swift build -c release --product static-sim-cam
-	mkdir -p $(BUILD)/bin
-	cp "$$(swift build -c release --show-bin-path)/static-sim-cam" $(BUILD)/bin/
+	mkdir -p $(@D)
+	cp "$$(swift build -c release --show-bin-path)/static-sim-cam" $@
 
-dylib:
-	Injected/build.sh $(BUILD)/lib/static-sim-cam
+$(DYLIB): $(DYLIB_SRCS)
+	Injected/build.sh $(@D)
+
+# The fixture only ever runs on this machine's simulator, so build just the
+# host architecture (a generic destination would otherwise build every arch).
+$(FIXTURE): $(FIXTURE_SRCS)
+	xcodegen generate --spec Fixtures/FixtureApp/project.yml
+	xcodebuild -project Fixtures/FixtureApp/Fixture.xcodeproj -scheme Fixture \
+		-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath $(BUILD)/fixture-dd ARCHS=$(shell uname -m) ONLY_ACTIVE_ARCH=NO \
+		COMPILER_INDEX_STORE_ENABLE=NO -quiet build
+	@touch $@
 
 test:
 	swift test
 
-privacy: cli
-	Scripts/check-no-capture.sh $(BUILD)/bin/static-sim-cam
-
-fixture:
-	xcodegen generate --spec Fixtures/FixtureApp/project.yml
-	xcodebuild -project Fixtures/FixtureApp/Fixture.xcodeproj -scheme Fixture \
-		-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-		-derivedDataPath $(BUILD)/fixture-dd -quiet build
+privacy: $(CLI_BIN)
+	Scripts/check-no-capture.sh $(CLI_BIN)
 
 # make e2e UDID=<booted simulator udid>
 e2e: build fixture
@@ -33,8 +51,8 @@ e2e: build fixture
 
 install: build
 	install -d $(PREFIX)/bin $(PREFIX)/lib/static-sim-cam
-	install -m 0755 $(BUILD)/bin/static-sim-cam $(PREFIX)/bin/
-	install -m 0644 $(BUILD)/lib/static-sim-cam/libStaticSimCam.dylib $(PREFIX)/lib/static-sim-cam/
+	install -m 0755 $(CLI_BIN) $(PREFIX)/bin/
+	install -m 0644 $(DYLIB) $(PREFIX)/lib/static-sim-cam/
 
 clean:
 	rm -rf $(BUILD) .build Fixtures/FixtureApp/Fixture.xcodeproj

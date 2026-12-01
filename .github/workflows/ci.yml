@@ -15,6 +15,16 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && swift --version
 
+      # Booting takes minutes on a hosted runner. Start it now so it overlaps
+      # the tests and builds; "Wait for simulator" blocks on it just before e2e.
+      - name: Start simulator boot
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available --json \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/sim-boot.log" 2>&1 &
+
       - name: Unit tests
         run: make test
 
@@ -27,17 +37,13 @@ jobs:
       - name: Doctor (dylib found, iOS-Simulator platform, both slices)
         run: build/bin/static-sim-cam doctor
 
-      - name: Install xcodegen
-        run: brew install xcodegen
+      - name: Build fixture app
+        run: brew install xcodegen && make fixture
 
-      - name: Boot a simulator
-        id: sim
+      - name: Wait for simulator
         run: |
-          UDID=$(xcrun simctl list devices available --json \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b || { cat "$RUNNER_TEMP/sim-boot.log"; exit 1; }
 
+      # Reuses the builds above (make skips up-to-date targets).
       - name: End-to-end smoke
         run: make e2e UDID=${{ steps.sim.outputs.udid }}

@@ -5,6 +5,25 @@ import Foundation
 /// and disarming must remove only our own entry.
 public enum InjectionEnvironment {
     public static let dyldKey = "DYLD_INSERT_LIBRARIES"
+    /// Tells the dylib where this simulator's config lives (see SSCRender.h).
+    public static let configKey = "STATIC_SIM_CAM_CONFIG"
+
+    /// Carries the dylib path through the XCUITest runner to the app.
+    public static let dylibKey = "STATIC_SIM_CAM_DYLIB"
+
+    /// The variables that inject the camera into one process.
+    public static func variables(dylib: URL, config: URL) -> [String: String] {
+        [dyldKey: dylib.path, configKey: config.path]
+    }
+
+    /// Variables for `xcodebuild test`: xcodebuild hands TEST_RUNNER_-prefixed
+    /// variables (minus the prefix) to the UI-test runner, whose
+    /// XCUIApplication extension forwards them to the app. The dylib travels
+    /// under a non-DYLD name so it is not injected into the runner itself,
+    /// where it would replace XCTest's own DYLD_INSERT_LIBRARIES.
+    public static func testRunnerVariables(dylib: URL, config: URL) -> [String: String] {
+        ["TEST_RUNNER_" + dylibKey: dylib.path, "TEST_RUNNER_" + configKey: config.path]
+    }
 
     public static func adding(_ path: String, to current: String?) -> String {
         var entries = split(current).filter { !isOurs($0) }

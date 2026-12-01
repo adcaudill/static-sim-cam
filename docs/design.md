@@ -44,6 +44,16 @@ rendering is unit-tested on macOS.
   value (other tools may inject too). It is lost when the simulator shuts down.
   The dylib activates only in `/Containers/Bundle/Application/` executables
   and not in `.appex` extensions; `STATIC_SIM_CAM_FORCE=1` overrides this.
+  It reaches `simctl launch` and home-screen launches, **but not apps launched
+  by XCUITest** (verified on iOS 27.2): under `arm` the dylib loads into
+  neither the app nor the test runner, with or without Main Thread Checker.
+- XCUITest: `env --xctest` emits `TEST_RUNNER_STATIC_SIM_CAM_DYLIB` and
+  `TEST_RUNNER_STATIC_SIM_CAM_CONFIG`. `xcodebuild` strips the prefix and hands
+  them to the runner, and the `XCUIApplication.injectStaticSimCam()` helper
+  copies them into `launchEnvironment` (appending to any existing
+  `DYLD_INSERT_LIBRARIES`). The dylib path deliberately travels under a
+  non-`DYLD_` name: a `TEST_RUNNER_DYLD_INSERT_LIBRARIES` would inject into
+  the runner itself and replace XCTest's own value.
 
 **Hot reload.** The dylib polls the config's mtime every 0.5 s. This survives
 the CLI's atomic rename and a config that is created after launch. On a change
@@ -102,9 +112,10 @@ sequence and photo content.
 
 ### Open questions
 
-- Does a simulator-wide `arm` reach apps launched by XCUITest under
-  `xcodebuild test`? Xcode's own *Run* overrides `DYLD_INSERT_LIBRARIES`
-  (per simulator-camera's docs). Test-runner launches are unverified.
+- Xcode's *Run* (⌘R) sets its own `DYLD_INSERT_LIBRARIES`, which overrides
+  `arm` (per simulator-camera's docs; unverified here). Scheme-based setup
+  using `static-sim-cam env` is untested.
+- Maestro and other launchers are untested.
 - Which iOS simulator runtimes to support. Plan a CI matrix of 2–3 runtimes,
   because private-API drift is the main maintenance cost.
 - Signing and notarizing the release tarball (CLI + dylib) under the project's

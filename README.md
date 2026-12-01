@@ -63,8 +63,9 @@ static-sim-cam set image:./selfie.png --position front
 
 static-sim-cam render qr:hello -o preview.png   # exactly what the app will see
 static-sim-cam launch com.example.app --grant-camera   # inject into one launch
-static-sim-cam arm      # inject into every app on the simulator (XCUITest, Maestro)
+static-sim-cam arm      # inject into apps launched normally on the simulator (not XCUITest)
 static-sim-cam disarm
+static-sim-cam env      # the variables, for launchers this tool doesn't drive
 static-sim-cam status --json
 static-sim-cam doctor
 static-sim-cam reset
@@ -83,6 +84,40 @@ static-sim-cam reset
 Dylib logs:
 `xcrun simctl spawn booted log stream --predicate 'subsystem == "static-sim-cam"'`
 
+### Which injection to use
+
+| Launched by | Use |
+|---|---|
+| `xcrun simctl launch` (scripts, agents) | `static-sim-cam launch <bundle-id>`, or `arm` |
+| Home-screen taps, other tools using `simctl launch` | `arm` (lasts until the simulator shuts down) |
+| XCUITest (`XCUIApplication.launch()`) | `env --xctest` + the helper below. **`arm` does not reach these launches** |
+
+### XCUITest
+
+Apps launched by `XCUIApplication` don't inherit the simulator-wide
+environment, so `arm` has no effect on them. Inject per launch instead:
+
+1. Copy [`XCUIApplication+StaticSimCam.swift`](Fixtures/FixtureApp/UITests/XCUIApplication+StaticSimCam.swift)
+   into your UI-test target, and call it before launching:
+
+   ```swift
+   let app = XCUIApplication()
+   app.injectStaticSimCam()   // no-op when the variables aren't set
+   app.launch()
+   ```
+
+2. Export the variables, then run the tests:
+
+   ```sh
+   static-sim-cam set qr:"https://example.com" --device "$UDID"
+   eval "$(static-sim-cam env --xctest --device "$UDID" | sed 's/^/export /')"
+   xcodebuild test -scheme MyApp -destination "id=$UDID"
+   ```
+
+`env --xctest` prints `TEST_RUNNER_`-prefixed variables. `xcodebuild` passes
+them to the test runner, and the helper forwards them to the app. The source
+can still be changed with `set` while the tests run.
+
 ## Building
 
 Requires Xcode 26+ and, for the fixture app, [XcodeGen](https://github.com/yonaskolb/XcodeGen).
@@ -92,6 +127,7 @@ make build      # build/bin/static-sim-cam + build/lib/static-sim-cam/libStaticS
 make test       # unit tests
 make privacy    # assert the CLI cannot access host cameras
 make e2e UDID=<booted-simulator-udid>
+make e2e-xcuitest UDID=<booted-simulator-udid>
 ```
 
 ## Layout

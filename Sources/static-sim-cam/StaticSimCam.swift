@@ -24,7 +24,7 @@ struct StaticSimCam: ParsableCommand {
         version: version,
         subcommands: [
             SetCommand.self, RenderCommand.self, LaunchCommand.self, ArmCommand.self,
-            DisarmCommand.self, StatusCommand.self, ResetCommand.self, DoctorCommand.self,
+            DisarmCommand.self, EnvCommand.self, StatusCommand.self, ResetCommand.self, DoctorCommand.self,
         ]
     )
 

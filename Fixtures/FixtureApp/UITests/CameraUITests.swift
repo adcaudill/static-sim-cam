@@ -16,6 +16,9 @@ final class CameraUITests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication()
         app.injectStaticSimCam()
+        // Diagnostics for Scripts/e2e-xcuitest.sh when a run fails.
+        print("SSC-DIAG runner has STATIC_SIM_CAM_DYLIB: \(env["STATIC_SIM_CAM_DYLIB"] != nil); "
+              + "app DYLD_INSERT_LIBRARIES: \(app.launchEnvironment["DYLD_INSERT_LIBRARIES"] ?? "<unset>")")
         app.launch()
 
         let device = app.staticTexts["device"]

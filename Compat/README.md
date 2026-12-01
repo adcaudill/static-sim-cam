@@ -37,7 +37,7 @@ can be removed.
 
 CI (`.github/workflows/compat.yml`) runs nightly, but only when something
 relevant changed on `main` in the last day. It also runs on PRs that touch
-`Compat/`, and on demand.
+`Compat/`, but only for the pushes that actually change it, and on demand.
 
 ## Notes
 

@@ -145,6 +145,27 @@ returns a portrait photo cropped to the preview (884×1920 from 1440×1920, as a
 device would), and VisionCamera reports raw `1920x1440` with orientation
 `right`.
 
+### CI
+
+Two workflows, both kept off the macOS runners unless they're needed:
+
+| Workflow | Runs when | Jobs |
+|---|---|---|
+| `ci.yml` | pushes to `main` and PRs touching `Sources`, `Tests`, `Injected`, `Fixtures`, `Scripts`, `Makefile`, `Package.*` or the workflow; manual | `build-test` (unit tests, fat build, privacy, doctor) and `e2e` (smoke + XCUITest), in parallel |
+| `compat.yml` | nightly if relevant files changed on `main` in the last 25 hours; PRs touching `Compat/` or the workflow; manual | one job per compat app |
+
+GitHub evaluates `pull_request` path filters against the *whole PR diff*, so
+on their own they re-run everything on every push to a PR that once touched a
+filtered path. Each workflow therefore starts with a cheap Ubuntu `changes`
+job (`Scripts/ci-should-run.sh`). For pushes to an open PR it diffs the push
+itself (`before..after`) and skips the macOS jobs if nothing relevant
+changed, falling back to running after a force-push. Superseded PR runs are
+cancelled; runs on `main` are not.
+
+On hosted runners, build before booting the simulator
+(`Scripts/ci-boot-simulator.sh`): a booting, and freshly booted, simulator
+slows builds about 6x.
+
 ### Not yet covered
 
 - `UIImagePickerController` camera UI.

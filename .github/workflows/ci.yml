@@ -41,7 +41,32 @@ concurrency:
 # serialise behind the unit tests and release build. Both need an image with
 # Xcode 26+ (iOS 26+ simulator SDK).
 jobs:
+  # GitHub applies the PR path filter above to the whole PR diff, so without
+  # this every later push to a PR re-runs CI even if it only touches docs.
+  # This cheap job checks what the push itself changed.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 100
+      - id: check
+        name: Did this push change anything CI covers?
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: >-
+          Scripts/ci-should-run.sh
+          "Sources Tests Injected Fixtures Scripts Makefile Package.swift Package.resolved .github/workflows/ci.yml"
+          >> "$GITHUB_OUTPUT"
+
   build-test:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +87,8 @@ jobs:
         run: build/bin/static-sim-cam doctor
 
   e2e:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

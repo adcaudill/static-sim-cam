@@ -1,4 +1,4 @@
-.PHONY: build cli dylib test fixture privacy e2e install clean
+.PHONY: build cli dylib test fixture privacy e2e e2e-xcuitest install clean
 
 PREFIX ?= /usr/local
 BUILD  := build
@@ -12,7 +12,8 @@ FIXTURE     := $(BUILD)/fixture.stamp
 
 CLI_SRCS     := Package.swift $(wildcard Package.resolved) $(shell find Sources -type f)
 DYLIB_SRCS   := $(shell find Sources/SSCRender Injected -type f)
-FIXTURE_SRCS := $(shell find Fixtures/FixtureApp/Sources -type f) Fixtures/FixtureApp/project.yml
+FIXTURE_SRCS := $(shell find Fixtures/FixtureApp/Sources Fixtures/FixtureApp/UITests -type f) \
+                Fixtures/FixtureApp/project.yml
 
 # Mirrors the installed layout: bin/static-sim-cam + lib/static-sim-cam/libStaticSimCam.dylib,
 # which is where the CLI looks for the dylib relative to itself.
@@ -29,14 +30,15 @@ $(CLI_BIN): $(CLI_SRCS)
 $(DYLIB): $(DYLIB_SRCS)
 	Injected/build.sh $(@D)
 
-# The fixture only ever runs on this machine's simulator, so build just the
-# host architecture (a generic destination would otherwise build every arch).
+# Builds the fixture app and its UI-test runner. The fixture only ever runs on
+# this machine's simulator, so build just the host architecture (a generic
+# destination would otherwise build every arch).
 $(FIXTURE): $(FIXTURE_SRCS)
 	xcodegen generate --spec Fixtures/FixtureApp/project.yml
 	xcodebuild -project Fixtures/FixtureApp/Fixture.xcodeproj -scheme Fixture \
 		-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
 		-derivedDataPath $(BUILD)/fixture-dd ARCHS=$(shell uname -m) ONLY_ACTIVE_ARCH=NO \
-		COMPILER_INDEX_STORE_ENABLE=NO -quiet build
+		COMPILER_INDEX_STORE_ENABLE=NO -quiet build-for-testing
 	@touch $@
 
 test:
@@ -48,6 +50,10 @@ privacy: $(CLI_BIN)
 # make e2e UDID=<booted simulator udid>
 e2e: build fixture
 	Scripts/e2e-smoke.sh $(UDID)
+
+# make e2e-xcuitest UDID=<booted simulator udid>
+e2e-xcuitest: build fixture
+	Scripts/e2e-xcuitest.sh $(UDID)
 
 install: build
 	install -d $(PREFIX)/bin $(PREFIX)/lib/static-sim-cam

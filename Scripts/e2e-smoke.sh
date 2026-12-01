@@ -15,7 +15,12 @@ APP="$ROOT/build/fixture-dd/Build/Products/Debug-iphonesimulator/Fixture.app"
 BUNDLE=dev.staticsimcam.Fixture
 WORK="$(mktemp -d)"
 export STATIC_SIM_CAM_HOME="$WORK/state"
-trap 'xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+cleanup() {
+    xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+    "$BIN" disarm --device "$UDID" >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 failures=0
 pass() { echo "✓ $*"; }
@@ -119,6 +124,23 @@ if [ "${photo%% *}" = "1200x900" ] && color_near "${photo##* }" "#CC3366" 4; the
 else
     fail "photo content: got '$photo'"
 fi
+
+# --- Simulator-wide injection (arm) -----------------------------------------------
+# A plain `simctl launch` with no SIMCTL_CHILD_ variables, as a tap on the home
+# screen or another tool would launch the app.
+"$BIN" set solid:#EE7711 --device "$UDID" --width 640 --height 480 >/dev/null
+"$BIN" arm --device "$UDID" >/dev/null
+xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+rm -f "$(status_file)"
+xcrun simctl launch "$UDID" "$BUNDLE" >/dev/null
+wait_field device "Static Sim Cam (Back)" && wait_color "#EE7711" \
+    && pass "arm injects into a plain simctl launch" || fail "arm + plain launch"
+"$BIN" disarm --device "$UDID" >/dev/null
+xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+rm -f "$(status_file)"
+xcrun simctl launch "$UDID" "$BUNDLE" >/dev/null
+wait_field device "none (no AVCaptureDevice)" \
+    && pass "disarm removes the injection" || fail "disarm"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi

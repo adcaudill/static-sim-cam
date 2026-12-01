@@ -23,3 +23,26 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGNING_ALLOWED: NO
         SWIFT_VERSION: "6.0"
+  # UI tests that launch the fixture through XCUIApplication, the way a CI
+  # suite would. Scripts/e2e-xcuitest.sh drives them in each injection mode.
+  FixtureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Fixture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.staticsimcam.FixtureUITests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: Fixture
+schemes:
+  Fixture:
+    build:
+      targets:
+        Fixture: all
+        FixtureUITests: [test]
+    test:
+      targets: [FixtureUITests]

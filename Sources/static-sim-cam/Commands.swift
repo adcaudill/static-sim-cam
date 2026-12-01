@@ -119,10 +119,7 @@ struct LaunchCommand: ParsableCommand {
         if grantCamera {
             try simctl.grantCamera(bundleID: bundleID, udid: device.udid)
         }
-        let env = [
-            InjectionEnvironment.dyldKey: dylib.path,
-            "STATIC_SIM_CAM_CONFIG": DeviceStore().paths.configFile(device.udid).path,
-        ]
+        let env = InjectionEnvironment.variables(dylib: dylib, config: DeviceStore().paths.configFile(device.udid))
         let output = try simctl.launch(bundleID: bundleID, udid: device.udid, environment: env,
                                        terminateRunning: terminateRunning)
         let pid = output.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
@@ -149,7 +146,7 @@ struct ArmCommand: ParsableCommand {
         let current = try simctl.getenv(InjectionEnvironment.dyldKey, udid: device.udid)
         let merged = InjectionEnvironment.adding(dylib.path, to: current)
         try simctl.setenv(InjectionEnvironment.dyldKey, merged, udid: device.udid)
-        try simctl.setenv("STATIC_SIM_CAM_CONFIG", DeviceStore().paths.configFile(device.udid).path,
+        try simctl.setenv(InjectionEnvironment.configKey, DeviceStore().paths.configFile(device.udid).path,
                           udid: device.udid)
         struct Result: Encodable { let udid: String; let armed: Bool; let dyldInsertLibraries: String }
         Output.emit(Result(udid: device.udid, armed: true, dyldInsertLibraries: merged),
@@ -173,9 +170,49 @@ struct DisarmCommand: ParsableCommand {
         } else {
             try simctl.unsetenv(InjectionEnvironment.dyldKey, udid: device.udid)
         }
-        try simctl.unsetenv("STATIC_SIM_CAM_CONFIG", udid: device.udid)
+        try simctl.unsetenv(InjectionEnvironment.configKey, udid: device.udid)
         struct Result: Encodable { let udid: String; let armed: Bool }
         Output.emit(Result(udid: device.udid, armed: false), human: "disarmed \(device.name) (\(device.udid))")
+    }
+}
+
+// MARK: - env
+
+struct EnvCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "env",
+        abstract: "Print the environment variables that inject the camera into one process.",
+        discussion: """
+        For launchers this tool does not drive itself, e.g. an Xcode scheme's environment or \
+        SIMCTL_CHILD_-prefixed variables for `xcrun simctl launch`.
+
+        XCUITest: apps launched by XCUIApplication do not inherit `arm`. Pass --xctest and export \
+        the output before `xcodebuild test`; the variables reach the test runner, and the \
+        XCUIApplication extension in the README forwards them to the app.
+
+        Human output is shell-quoted KEY='value' lines: `eval "$(static-sim-cam env | sed 's/^/export /')"`.
+        """)
+
+    @Flag(help: "Emit TEST_RUNNER_-prefixed variables for `xcodebuild test` (see discussion).")
+    var xctest = false
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        let device = try Simctl().resolve(common.device)
+        let dylib = try DylibLocator.locate()
+        let config = DeviceStore().paths.configFile(device.udid)
+        let vars = xctest
+            ? InjectionEnvironment.testRunnerVariables(dylib: dylib, config: config)
+            : InjectionEnvironment.variables(dylib: dylib, config: config)
+        struct Result: Encodable { let udid: String; let environment: [String: String] }
+        Output.emit(Result(udid: device.udid, environment: vars),
+                    human: vars.sorted { $0.key < $1.key }.map { "\($0.key)=\(shellQuote($0.value))" }
+                        .joined(separator: "\n"))
+    }
+
+    private func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 

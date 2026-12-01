@@ -85,6 +85,15 @@ import Testing
         #expect(InjectionEnvironment.adding(ours, to: nil) == ours)
     }
 
+    @Test func testRunnerVariablesAvoidDYLDNames() {
+        let vars = InjectionEnvironment.testRunnerVariables(dylib: URL(fileURLWithPath: ours),
+                                                            config: URL(fileURLWithPath: "/c/config.json"))
+        #expect(vars == ["TEST_RUNNER_STATIC_SIM_CAM_DYLIB": ours,
+                         "TEST_RUNNER_STATIC_SIM_CAM_CONFIG": "/c/config.json"])
+        // A DYLD_ name here would inject into the test runner itself.
+        #expect(!vars.keys.contains { $0.contains("DYLD") })
+    }
+
     @Test func removingLeavesOthers() {
         #expect(InjectionEnvironment.removingOurs(from: "/a/other.dylib:\(ours)") == "/a/other.dylib")
         #expect(InjectionEnvironment.removingOurs(from: ours) == nil)

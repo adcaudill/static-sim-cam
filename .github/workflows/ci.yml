@@ -5,9 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Two jobs on separate runners so the slow simulator boot (~4 min) doesn't
+# serialise behind the unit tests and release build. Both need an image with
+# Xcode 26+ (iOS 26+ simulator SDK).
 jobs:
   build-test:
-    # Needs an image with Xcode 26+ (iOS 26+ simulator SDK).
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,12 +29,13 @@ jobs:
       - name: Doctor (dylib found, iOS-Simulator platform, both slices)
         run: build/bin/static-sim-cam doctor
 
-      - name: Build fixture app
-        run: brew install xcodegen && make fixture
+  e2e:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      # Booted last, on its own: while a simulator boots, Xcode tooling (xcrun,
-      # SwiftPM, xcodebuild) stalls, so starting it earlier only moves the
-      # ~4 min into whichever step runs next (tried; no wall-clock gain).
+      # Booted first: Xcode tooling (xcrun, SwiftPM, xcodebuild) stalls while a
+      # simulator boots, so builds can't usefully overlap with it anyway.
       - name: Boot simulator
         id: sim
         run: |
@@ -41,6 +44,14 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
+
+      # The simulator only runs the host architecture, so skip the other dylib
+      # slice here (build-test builds and checks the fat release dylib).
+      - name: Build CLI + simulator dylib (host arch)
+        run: ARCHS=$(uname -m) make build
+
+      - name: Build fixture app
+        run: brew install xcodegen && make fixture
 
       # Reuses the builds above (make skips up-to-date targets).
       - name: End-to-end smoke

@@ -34,8 +34,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Booted first: Xcode tooling (xcrun, SwiftPM, xcodebuild) stalls while a
-      # simulator boots, so builds can't usefully overlap with it anyway.
+      # The simulator only runs the host architecture, so skip the other dylib
+      # slice here (build-test builds and checks the fat release dylib).
+      - name: Build CLI + simulator dylib (host arch)
+        run: ARCHS=$(uname -m) make build
+
+      - name: Build fixture app
+        run: brew install xcodegen && make fixture
+
+      # Boot only after building. A booting (and freshly booted) simulator
+      # saturates the runner for minutes: builds started during or right after
+      # the boot ran ~6x slower (measured: swift build 195s vs 30s).
       - name: Boot simulator
         id: sim
         run: |
@@ -44,14 +53,6 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
-
-      # The simulator only runs the host architecture, so skip the other dylib
-      # slice here (build-test builds and checks the fat release dylib).
-      - name: Build CLI + simulator dylib (host arch)
-        run: ARCHS=$(uname -m) make build
-
-      - name: Build fixture app
-        run: brew install xcodegen && make fixture
 
       # Reuses the builds above (make skips up-to-date targets).
       - name: End-to-end smoke

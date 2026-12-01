@@ -1,0 +1,25 @@
+# Fixture app for end-to-end tests. Uses plain AVFoundation — no reference to
+# static-sim-cam — so it behaves like any third-party app under test.
+#   xcodegen generate --spec Fixtures/FixtureApp/project.yml
+name: Fixture
+options:
+  bundleIdPrefix: dev.staticsimcam
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Fixture:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: SSC Fixture
+        NSCameraUsageDescription: Exercises the simulated camera in end-to-end tests.
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.staticsimcam.Fixture
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_VERSION: "6.0"

@@ -1,0 +1,290 @@
+import ArgumentParser
+import Foundation
+import StaticSimCamCore
+
+// MARK: - set
+
+struct SetCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Set the camera source for a simulator. Running injected apps pick it up live.")
+
+    @Argument(help: "Source spec, e.g. pattern:grid, solid:#FF0000, image:./photo.png, qr:hello")
+    var source: String
+
+    @Option(help: "Camera position: back or front. Front falls back to back when unset.")
+    var position: CameraPosition = .back
+
+    @Option(help: "Image scaling: fill (crop to cover) or fit (letterbox).")
+    var fit = "fill"
+
+    @Option(help: "Frame width in pixels.") var width: Int?
+    @Option(help: "Frame height in pixels.") var height: Int?
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        let device = try Simctl().resolve(common.device)
+        let store = DeviceStore()
+        var parsed = try Source.parse(spec: source, fit: fit)
+        if parsed.type == "image", let path = parsed.path {
+            parsed.path = try store.importImage(at: path, udid: device.udid)
+        }
+        var config = try store.load(udid: device.udid) ?? CameraConfig()
+        if let width { config.width = width }
+        if let height { config.height = height }
+        config.sources[position.rawValue] = parsed
+        try store.save(config, udid: device.udid)
+
+        struct Result: Encodable { let udid: String; let position: String; let config: CameraConfig }
+        Output.emit(Result(udid: device.udid, position: position.rawValue, config: config),
+                    human: "\(device.name) (\(device.udid)) \(position.rawValue) camera ← \(source)")
+    }
+}
+
+extension CameraPosition: ExpressibleByArgument {}
+
+// MARK: - render
+
+struct RenderCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "render",
+        abstract: "Render a frame to PNG exactly as the simulator camera will show it.",
+        discussion: "With a source spec, renders that spec. Without one, renders the simulator's current config.")
+
+    @Argument(help: "Optional source spec. Omit to render the device's configured source.")
+    var source: String?
+
+    @Option(name: .shortAndLong, help: "Output PNG path.")
+    var out: String
+
+    @Option(help: "Camera position to render when using the device config.")
+    var position: CameraPosition = .back
+
+    @Option(help: "Image scaling for an image: spec (fill|fit).") var fit = "fill"
+    @Option(help: "Frame width in pixels (default 1920).") var width: Int?
+    @Option(help: "Frame height in pixels (default 1440).") var height: Int?
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        var src: Source
+        var config = CameraConfig()
+        if let source {
+            src = try Source.parse(spec: source, fit: fit)
+            if src.type == "image", let path = src.path {
+                src.path = URL(fileURLWithPath: path).standardizedFileURL.path
+            }
+        } else {
+            let device = try Simctl().resolve(common.device)
+            config = try DeviceStore().load(udid: device.udid) ?? CameraConfig()
+            src = config.sources[position.rawValue] ?? config.sources["back"]
+                ?? Source(type: "pattern", pattern: "grid")
+        }
+        let w = width ?? config.width, h = height ?? config.height
+        do {
+            try FrameRenderer.renderPNG(source: src, width: w, height: h, to: out)
+        } catch let error as StaticSimCamError {
+            throw error
+        } catch {
+            throw StaticSimCamError.invalidArgument(error.localizedDescription)
+        }
+        struct Result: Encodable { let path: String; let width: Int; let height: Int; let source: Source }
+        Output.emit(Result(path: out, width: w, height: h, source: src), human: "wrote \(out) (\(w)×\(h))")
+    }
+}
+
+// MARK: - launch
+
+struct LaunchCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "launch",
+        abstract: "Launch an app with the virtual camera injected into that process only.")
+
+    @Argument(help: "Bundle identifier of the installed app.")
+    var bundleID: String
+
+    @Flag(help: "Grant camera permission first so no prompt blocks automation.")
+    var grantCamera = false
+
+    @Flag(inversion: .prefixedNo, help: "Terminate an already-running instance first.")
+    var terminateRunning = true
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        let simctl = Simctl()
+        let device = try simctl.resolve(common.device)
+        let dylib = try DylibLocator.locate()
+        if grantCamera {
+            try simctl.grantCamera(bundleID: bundleID, udid: device.udid)
+        }
+        let env = [
+            InjectionEnvironment.dyldKey: dylib.path,
+            "STATIC_SIM_CAM_CONFIG": DeviceStore().paths.configFile(device.udid).path,
+        ]
+        let output = try simctl.launch(bundleID: bundleID, udid: device.udid, environment: env,
+                                       terminateRunning: terminateRunning)
+        let pid = output.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        struct Result: Encodable { let udid: String; let bundleID: String; let pid: Int?; let dylib: String }
+        Output.emit(Result(udid: device.udid, bundleID: bundleID, pid: pid, dylib: dylib.path),
+                    human: "launched \(bundleID) on \(device.name)" + (pid.map { " (pid \($0))" } ?? ""))
+    }
+}
+
+// MARK: - arm / disarm
+
+struct ArmCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "arm",
+        abstract: "Inject into every app launched on this simulator (e.g. by XCUITest) until it shuts down.",
+        discussion: "Merges with any existing DYLD_INSERT_LIBRARIES. Apps already running must be relaunched.")
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        let simctl = Simctl()
+        let device = try simctl.resolve(common.device)
+        let dylib = try DylibLocator.locate()
+        let current = try simctl.getenv(InjectionEnvironment.dyldKey, udid: device.udid)
+        let merged = InjectionEnvironment.adding(dylib.path, to: current)
+        try simctl.setenv(InjectionEnvironment.dyldKey, merged, udid: device.udid)
+        try simctl.setenv("STATIC_SIM_CAM_CONFIG", DeviceStore().paths.configFile(device.udid).path,
+                          udid: device.udid)
+        struct Result: Encodable { let udid: String; let armed: Bool; let dyldInsertLibraries: String }
+        Output.emit(Result(udid: device.udid, armed: true, dyldInsertLibraries: merged),
+                    human: "armed \(device.name) (\(device.udid)); relaunch apps to pick it up")
+    }
+}
+
+struct DisarmCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "disarm",
+        abstract: "Remove simulator-wide injection, leaving other tools' libraries in place.")
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        let simctl = Simctl()
+        let device = try simctl.resolve(common.device)
+        let current = try simctl.getenv(InjectionEnvironment.dyldKey, udid: device.udid)
+        if let remaining = InjectionEnvironment.removingOurs(from: current) {
+            try simctl.setenv(InjectionEnvironment.dyldKey, remaining, udid: device.udid)
+        } else {
+            try simctl.unsetenv(InjectionEnvironment.dyldKey, udid: device.udid)
+        }
+        try simctl.unsetenv("STATIC_SIM_CAM_CONFIG", udid: device.udid)
+        struct Result: Encodable { let udid: String; let armed: Bool }
+        Output.emit(Result(udid: device.udid, armed: false), human: "disarmed \(device.name) (\(device.udid))")
+    }
+}
+
+// MARK: - status
+
+struct StatusCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "status",
+        abstract: "Show each booted simulator's camera config and whether it is armed.")
+
+    @Flag(name: .long, help: "Emit a single JSON object on stdout.")
+    var json = false
+
+    func run() throws {
+        let simctl = Simctl()
+        let store = DeviceStore()
+        struct Entry: Encodable { let device: SimDevice; let armed: Bool; let config: CameraConfig? }
+        let entries = try simctl.bootedDevices().map { device in
+            let env = try? simctl.getenv(InjectionEnvironment.dyldKey, udid: device.udid)
+            return Entry(device: device, armed: InjectionEnvironment.containsOurs(env),
+                         config: try store.load(udid: device.udid))
+        }
+        struct Result: Encodable { let devices: [Entry] }
+        let human = entries.isEmpty ? "no booted simulators" : entries.map { e in
+            let source = e.config?.sources["back"].map(describe) ?? "default (pattern:grid)"
+            return "\(e.device.name) \(e.device.udid) [\(e.device.runtime)] armed=\(e.armed) back=\(source)"
+        }.joined(separator: "\n")
+        Output.emit(Result(devices: entries), human: human)
+    }
+
+    private func describe(_ s: Source) -> String {
+        switch s.type {
+        case "pattern": "pattern:\(s.pattern ?? "")"
+        case "solid": "solid:\(s.color ?? "")"
+        case "image": "image:\(s.path ?? "") (\(s.fit ?? "fill"))"
+        default: "\(s.symbology ?? "code"):\(s.payload ?? "")"
+        }
+    }
+}
+
+// MARK: - reset
+
+struct ResetCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "reset",
+        abstract: "Delete a simulator's config and imported images (it reverts to the grid pattern).")
+
+    @OptionGroup var common: CommonOptions
+
+    func run() throws {
+        let device = try Simctl().resolve(common.device)
+        try DeviceStore().reset(udid: device.udid)
+        struct Result: Encodable { let udid: String; let reset: Bool }
+        Output.emit(Result(udid: device.udid, reset: true), human: "reset \(device.name) (\(device.udid))")
+    }
+}
+
+// MARK: - doctor
+
+struct DoctorCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "doctor",
+        abstract: "Check the toolchain, the injection dylib and booted simulators.")
+
+    @Flag(name: .long, help: "Emit a single JSON object on stdout.")
+    var json = false
+
+    struct Check: Encodable { let name: String; let ok: Bool; let detail: String }
+
+    func run() throws {
+        var checks: [Check] = []
+
+        func check(_ name: String, _ body: () throws -> String) {
+            do { checks.append(Check(name: name, ok: true, detail: try body())) }
+            catch let e as StaticSimCamError { checks.append(Check(name: name, ok: false, detail: e.description)) }
+            catch { checks.append(Check(name: name, ok: false, detail: error.localizedDescription)) }
+        }
+
+        check("xcode") {
+            try Shell.run("/usr/bin/xcrun", ["xcodebuild", "-version"])
+                .split(separator: "\n").joined(separator: " ")
+        }
+        check("booted-simulators") {
+            let devices = try Simctl().bootedDevices()
+            return devices.isEmpty ? "none booted" : devices.map { "\($0.name) [\($0.runtime)]" }.joined(separator: ", ")
+        }
+        var dylibPath: String?
+        check("dylib") {
+            let url = try DylibLocator.locate()
+            dylibPath = url.path
+            return url.path
+        }
+        if let dylibPath {
+            check("dylib-platform") {
+                let out = try Shell.run("/usr/bin/xcrun", ["vtool", "-show-build", dylibPath])
+                guard out.contains("IOSSIMULATOR") else {
+                    throw StaticSimCamError.io("dylib is not built for the iOS Simulator")
+                }
+                return "IOSSIMULATOR"
+            }
+            check("dylib-archs") {
+                try Shell.run("/usr/bin/lipo", ["-archs", dylibPath]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        let ok = checks.allSatisfy(\.ok)
+        struct Result: Encodable { let ok: Bool; let version: String; let checks: [Check] }
+        Output.emit(Result(ok: ok, version: StaticSimCam.version, checks: checks),
+                    human: checks.map { "\($0.ok ? "✓" : "✗") \($0.name): \($0.detail)" }.joined(separator: "\n"))
+        if !ok { throw ExitCode(1) }
+    }
+}

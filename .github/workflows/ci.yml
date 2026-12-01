@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Two jobs on separate runners so the slow simulator boot (~4 min) doesn't
+# serialise behind the unit tests and release build. Both need an image with
+# Xcode 26+ (iOS 26+ simulator SDK).
+jobs:
+  build-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Unit tests
+        run: make test
+
+      - name: Build CLI + simulator dylib
+        run: make build
+
+      - name: Privacy invariant (CLI cannot access host cameras)
+        run: make privacy
+
+      - name: Doctor (dylib found, iOS-Simulator platform, both slices)
+        run: build/bin/static-sim-cam doctor
+
+  e2e:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The simulator only runs the host architecture, so skip the other dylib
+      # slice here (build-test builds and checks the fat release dylib).
+      - name: Build CLI + simulator dylib (host arch)
+        run: ARCHS=$(uname -m) make build
+
+      - name: Build fixture app
+        run: brew install xcodegen && make fixture
+
+      # Boot only after building. A booting (and freshly booted) simulator
+      # saturates the runner for minutes: builds started during or right after
+      # the boot ran ~6x slower (measured: swift build 195s vs 30s).
+      - name: Boot simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available --json \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+      # Reuses the builds above (make skips up-to-date targets).
+      - name: End-to-end smoke
+        run: make e2e UDID=${{ steps.sim.outputs.udid }}

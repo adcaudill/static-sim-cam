@@ -63,6 +63,11 @@ typedef NS_ENUM(NSInteger, SSCSourceType) {
                                    height:(NSInteger)height
                                     error:(NSError **)error CF_RETURNS_RETAINED;
 
+/// Where a code source's barcode sits in the frame: normalised 0...1,
+/// origin top-left (AVFoundation metadata convention). CGRectNull for
+/// non-code sources or if generation fails.
++ (CGRect)codeRectForSource:(SSCSource *)source width:(NSInteger)width height:(NSInteger)height;
+
 /// Writes `image` as PNG. Used by `static-sim-cam render`.
 + (BOOL)writePNG:(CGImageRef)image toPath:(NSString *)path error:(NSError **)error;
 @end

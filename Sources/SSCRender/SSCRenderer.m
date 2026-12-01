@@ -105,9 +105,11 @@ static NSString *SSCFilterName(NSString *symbology) {
     }[symbology];
 }
 
-static BOOL SSCDrawCode(CGContextRef ctx, SSCSource *source, CGFloat w, CGFloat h, NSError **error) {
-    SSCFill(ctx, 1, 1, 1, CGRectMake(0, 0, w, h));
-
+/// Rasterises the code at module resolution and computes where it sits in a
+/// w×h frame (CoreGraphics coordinates, origin bottom-left). Drawing and the
+/// metadata the dylib reports both come from here, so they cannot disagree.
+static CGImageRef SSCCreateCodeImage(SSCSource *source, CGFloat w, CGFloat h, CGRect *outRect,
+                                     NSError **error) CF_RETURNS_RETAINED {
     BOOL isCode128 = [source.symbology isEqualToString:@"code128"];
     NSData *message = [source.payload dataUsingEncoding:isCode128 ? NSASCIIStringEncoding
                                                                   : NSUTF8StringEncoding];
@@ -115,28 +117,36 @@ static BOOL SSCDrawCode(CGContextRef ctx, SSCSource *source, CGFloat w, CGFloat 
     if (!filter || !message) {
         if (error) *error = SSCRenderError(isCode128 ? @"code128 payload must be ASCII"
                                                      : @"barcode generator unavailable");
-        return NO;
+        return NULL;
     }
     [filter setValue:message forKey:@"inputMessage"];
     CIImage *output = filter.outputImage;
     if (!output) {
         if (error) *error = SSCRenderError(@"barcode generator rejected the payload");
-        return NO;
+        return NULL;
     }
 
     CIContext *ci = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @NO}];
     CGImageRef code = [ci createCGImage:output fromRect:output.extent];
     if (!code) {
         if (error) *error = SSCRenderError(@"failed to rasterise barcode");
-        return NO;
+        return NULL;
     }
 
     // Integer upscale with no interpolation keeps modules crisp for decoders.
     CGFloat cw = CGImageGetWidth(code), ch = CGImageGetHeight(code);
     CGFloat scale = floor(MIN(w * 0.7 / cw, h * 0.7 / ch));
     if (scale < 1) scale = MIN(w * 0.9 / cw, h * 0.9 / ch);
-    CGRect rect = CGRectMake(round((w - cw * scale) / 2), round((h - ch * scale) / 2),
-                             cw * scale, ch * scale);
+    *outRect = CGRectMake(round((w - cw * scale) / 2), round((h - ch * scale) / 2),
+                          cw * scale, ch * scale);
+    return code;
+}
+
+static BOOL SSCDrawCode(CGContextRef ctx, SSCSource *source, CGFloat w, CGFloat h, NSError **error) {
+    SSCFill(ctx, 1, 1, 1, CGRectMake(0, 0, w, h));
+    CGRect rect;
+    CGImageRef code = SSCCreateCodeImage(source, w, h, &rect, error);
+    if (!code) return NO;
     CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
     CGContextDrawImage(ctx, rect, code);
     CGImageRelease(code);
@@ -216,6 +226,17 @@ static BOOL SSCDrawImage(CGContextRef ctx, SSCSource *source, CGFloat w, CGFloat
     CGImageRef image = ok ? CGBitmapContextCreateImage(ctx) : NULL;
     CGContextRelease(ctx);
     return image;
+}
+
++ (CGRect)codeRectForSource:(SSCSource *)source width:(NSInteger)width height:(NSInteger)height {
+    if (source.type != SSCSourceTypeCode) return CGRectNull;
+    CGRect rect;
+    CGImageRef code = SSCCreateCodeImage(source, width, height, &rect, NULL);
+    if (!code) return CGRectNull;
+    CGImageRelease(code);
+    // CoreGraphics (origin bottom-left, pixels) → normalised, origin top-left.
+    return CGRectMake(rect.origin.x / width, 1.0 - (rect.origin.y + rect.size.height) / height,
+                      rect.size.width / width, rect.size.height / height);
 }
 
 + (BOOL)writePNG:(CGImageRef)image toPath:(NSString *)path error:(NSError **)error {

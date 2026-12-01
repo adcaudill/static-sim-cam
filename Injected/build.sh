@@ -39,6 +39,7 @@ for arch in $ARCHS; do
         -framework Foundation -framework UIKit -framework AVFoundation \
         -framework CoreMedia -framework CoreVideo -framework CoreGraphics \
         -framework CoreImage -framework CoreText -framework ImageIO \
+        -framework QuartzCore -framework Vision -framework CoreML -framework Accelerate \
         -install_name "@rpath/libStaticSimCam.dylib" \
         -Wl,-headerpad_max_install_names \
         -o "$TMP/libStaticSimCam.$arch.dylib" \

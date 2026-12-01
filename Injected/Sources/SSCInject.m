@@ -26,16 +26,11 @@ static BOOL SSCShouldActivate(void) {
     return strstr(path, "/Containers/Bundle/Application/") != NULL && strstr(path, ".appex/") == NULL;
 }
 
-static void SSCImageAdded(const struct mach_header *mh, intptr_t slide) {
-    SSCInstallCaptureHooks();
-}
-
 __attribute__((constructor))
 static void SSCInjectInit(void) {
     if (!SSCShouldActivate()) return;
     SSCLog(@"loaded into pid %d (%@)", getpid(), NSProcessInfo.processInfo.processName);
     [[SSCFrameStore shared] start];
+    // This dylib links AVFoundation, so its classes are loaded already.
     SSCInstallCaptureHooks();
-    // Re-run on later image loads so lazily-loaded AVFoundation is covered.
-    _dyld_register_func_for_add_image(SSCImageAdded);
 }

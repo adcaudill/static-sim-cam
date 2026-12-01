@@ -7,9 +7,10 @@ showing **still images, test patterns and generated barcodes only**. It never
 touches a host camera, video, or screen, and CI checks that on every build
 (`make privacy`).
 
-> **Status: early scaffold.** The CLI, config contract, frame renderer,
-> injection and hot reload work end-to-end. The AVFoundation hooks that make
-> apps *see* the camera are the next milestone. See
+> **Status: early, working.** Unmodified AVFoundation apps on iOS 27
+> simulators see back and front cameras. They get video frames (BGRA, 420f,
+> 420v), a live preview, barcode metadata, and still photos. Verified by
+> `make e2e`; see [What apps get](#what-apps-get) and
 > [`docs/design.md`](docs/design.md).
 
 ## How it works
@@ -30,6 +31,25 @@ static-sim-cam set qr:hello            static-sim-cam launch <bundle-id>
 There is no daemon and no frame pump. The CLI writes a small JSON file and exits.
 The injected dylib renders the static frame itself and reloads it when the
 file changes.
+
+## What apps get
+
+| AVFoundation API | Behaviour |
+|---|---|
+| `AVCaptureDevice` discovery | Back and front wide-angle cameras ("Static Sim Cam (Back/Front)"), via `default(for:)`, `default(_:for:position:)`, `DiscoverySession` and `deviceWithUniqueID:` |
+| `AVCaptureSession` | Virtual: inputs and outputs are tracked, `isRunning`, KVO and start/stop notifications behave normally, and the native capture graph is never built |
+| `AVCaptureVideoDataOutput` | 30 fps sample buffers in the requested format: BGRA, 420f (the default) or 420v. Late frames are dropped when `alwaysDiscardsLateVideoFrames` is set |
+| `AVCaptureVideoPreviewLayer` | Shows the frame and honours `videoGravity`. Coordinate conversions and `transformedMetadataObject(for:)` work |
+| `AVCaptureMetadataOutput` | Generated codes are reported with their exact payload and position. Codes inside images are found with Vision, falling back to Core Image for QR. `rectOfInterest` is respected |
+| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame |
+
+Frames are delivered **upright and unrotated, exactly as configured**.
+Connection rotation and mirroring requests are recorded and reported back, but
+they don't change the pixels. To test a portrait app, use a portrait frame
+(`--width 1440 --height 1920`).
+
+Not supported: audio, movie recording (`AVCaptureMovieFileOutput`),
+`UIImagePickerController` camera UI, depth, RAW, multi-cam.
 
 ## Usage
 

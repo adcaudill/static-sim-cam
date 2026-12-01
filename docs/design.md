@@ -53,12 +53,52 @@ it re-renders and posts `SSCFrameStoreDidChangeNotification`.
 deleted image), the frame is solid magenta, and the error goes to the unified
 log under subsystem `static-sim-cam`.
 
-## Next milestone: capture hooks (the spike)
+## Capture hooks
 
-See the ordered plan at the top of `Injected/Sources/SSCCaptureHooks.m`:
-device discovery → input/session → video data output → preview layer →
-metadata output → photo output → image picker. Each step ships with an e2e
-assertion against the fixture app's status labels.
+`Injected/Sources/`:
+
+| File | Role |
+|---|---|
+| `SSCFakes.m` | Fake `AVCaptureDevice` (back/front), format, frame-rate range, input, connection and metadata objects. They are subclasses allocated without `-init`, and `-dealloc` is routed to `NSObject` |
+| `SSCCaptureHooks.m` | Device discovery, inputs, the virtual session, video-data and metadata outputs, the 30 fps delivery timer, and the preview layer |
+| `SSCPhotoOutput.m` | `AVCapturePhotoOutput`: fake `AVCapturePhoto` and resolved settings, full delegate sequence |
+| `SSCFrameStore.m` | Renders frames and caches the per-format buffers and detected codes |
+
+Design rules, learned from the prior art and confirmed on iOS 27.2:
+
+- **Every session is virtual.** Adding a real output to a source-less native
+  session blocks for seconds while it waits for a graph that never starts
+  (baguette documents a ~9 s stall). Inputs, outputs and running state live in
+  `SSCSessionState`, and `beginConfiguration`/`commitConfiguration` are
+  no-ops.
+- **Never run a native initialiser with a fake.** `AVCaptureDeviceInput`
+  returns a fake input for a fake device, and the preview layer is initialised
+  with a nil session and then attached virtually.
+- **Fake connections answer `sourceDevice`** (private), because AVFoundation
+  reads it when configuring outputs.
+- **Static frames make derived data cheap.** YCbCr conversions (vImage
+  Rec.709, no colour management, so RGB round-trips) and barcode detection
+  run once per config change.
+- **Barcode detection on the simulator:** the ML-based Vision revisions (3
+  and later) run but return no results, while revisions 1–2 work. The
+  detector tries revisions newest first. Generated codes skip detection
+  entirely, since their payload and position are already known.
+
+The fixture app (`Fixtures/FixtureApp`) is plain AVFoundation. It writes its
+observations to `tmp/status.json`, and `Scripts/e2e-smoke.sh` asserts on
+that file: device names, frame flow, exact centre colour per pixel format,
+metadata for generated and detected codes, front camera, photo delegate
+sequence and photo content.
+
+### Not yet covered
+
+- `UIImagePickerController` camera UI.
+- Applying connection rotation/mirroring to pixels. This is deliberately
+  off: frames arrive as configured.
+- `AVCaptureMultiCamSession`, depth, RAW, Live Photos, movie recording and
+  audio.
+- Third-party camera stacks (VisionCamera, expo-camera, Flutter `camera`,
+  ML Kit) are untested. They are the next compatibility targets.
 
 ### Open questions
 

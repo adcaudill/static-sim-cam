@@ -1,13 +1,11 @@
 #!/bin/bash
-# End-to-end smoke test against a booted simulator:
-#   CLI writes config → `launch` injects → dylib loads in the fixture app,
-#   renders the configured frame, and hot-reloads on `set`.
+# End-to-end test against a booted simulator, using the fixture app (plain
+# AVFoundation, no knowledge of static-sim-cam). It asserts on the status the
+# fixture writes to <data container>/tmp/status.json:
+#   device name, frame delivery, centre pixel colour, pixel format, decoded code.
 #
 # Usage: Scripts/e2e-smoke.sh <simulator-udid>
 # Requires: make build fixture
-#
-# TODO(spike): once SSCCaptureHooks lands, also assert on the fixture's
-# on-screen status (device name, frame count, centre colour, decoded code).
 set -euo pipefail
 
 UDID="${1:?usage: $0 <simulator-udid>}"
@@ -19,22 +17,108 @@ WORK="$(mktemp -d)"
 export STATIC_SIM_CAM_HOME="$WORK/state"
 trap 'xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 
-wait_for() {  # wait_for <description> <command...>
-    local what="$1"; shift
-    for _ in $(seq 1 20); do "$@" >/dev/null 2>&1 && return 0; sleep 0.5; done
-    echo "✗ timed out waiting for $what"; exit 1
+failures=0
+pass() { echo "✓ $*"; }
+fail() { echo "✗ $*"; failures=$((failures + 1)); }
+
+status_file() { echo "$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/tmp/status.json"; }
+field() { plutil -extract "$1" raw -o - "$(status_file)" 2>/dev/null || echo ""; }
+
+# wait_field <key> <expected> [timeout-seconds]
+wait_field() {
+    local key="$1" want="$2" deadline=$((SECONDS + ${3:-8})) got=""
+    while [ $SECONDS -lt $deadline ]; do
+        got="$(field "$key")"
+        [ "$got" = "$want" ] && return 0
+        sleep 0.25
+    done
+    echo "    $key: wanted '$want', got '$got'"
+    return 1
 }
 
-width_is() { sips -g pixelWidth "$WORK/frame.png" 2>/dev/null | grep -q "pixelWidth: $1"; }
+# Colours within ±tol per channel (YCbCr round-trips are not bit-exact).
+color_near() {
+    local a="${1#\#}" b="${2#\#}" tol="${3:-3}" i
+    [ ${#a} -eq 6 ] && [ ${#b} -eq 6 ] || return 1
+    for i in 0 2 4; do
+        local d=$(( 16#${a:$i:2} - 16#${b:$i:2} ))
+        [ ${d#-} -le "$tol" ] || return 1
+    done
+}
+
+wait_color() {
+    local want="$1" deadline=$((SECONDS + 8)) got=""
+    while [ $SECONDS -lt $deadline ]; do
+        got="$(field center)"
+        color_near "$got" "$want" && return 0
+        sleep 0.25
+    done
+    echo "    center: wanted ~$want, got '$got'"
+    return 1
+}
+
+launch() {  # launch [FIXTURE_PIXEL_FORMAT] [FIXTURE_CAPTURE_PHOTO] [FIXTURE_POSITION]
+    SIMCTL_CHILD_FIXTURE_PIXEL_FORMAT="${1:-}" SIMCTL_CHILD_FIXTURE_CAPTURE_PHOTO="${2:-}" \
+    SIMCTL_CHILD_FIXTURE_POSITION="${3:-}" \
+        "$BIN" launch "$BUNDLE" --device "$UDID" --grant-camera >/dev/null
+    rm -f "$(status_file)"
+}
 
 xcrun simctl install "$UDID" "$APP"
-"$BIN" set pattern:grid --device "$UDID" --width 640 --height 480 >/dev/null
 
-SIMCTL_CHILD_STATIC_SIM_CAM_DUMP_FRAME="$WORK/frame.png" \
-    "$BIN" launch "$BUNDLE" --device "$UDID" --grant-camera >/dev/null
-wait_for "initial frame from injected dylib" width_is 640
-echo "✓ dylib loaded and rendered the configured frame"
+# --- BGRA ------------------------------------------------------------------
+"$BIN" set solid:#3366CC --device "$UDID" --width 640 --height 480 >/dev/null
+launch
+wait_field device "Static Sim Cam (Back)" && pass "app discovers the virtual camera" || fail "device discovery"
+wait_field running true && pass "session reports running" || fail "session running"
+wait_color "#3366CC" && [ "$(field pixelFormat)" = "BGRA" ] \
+    && pass "BGRA frames carry the configured colour" || fail "BGRA frame colour"
+f1="$(field frames)"; sleep 1; f2="$(field frames)"
+[ "${f2:-0}" -gt "${f1:-0}" ] && pass "frames keep arriving ($f1 → $f2)" || fail "frame delivery stalled"
 
-"$BIN" set solid:#00FF00 --device "$UDID" --width 320 --height 240 >/dev/null
-wait_for "hot reload after set" width_is 320
-echo "✓ running app picked up a config change without relaunch"
+# --- Live source changes + metadata -----------------------------------------
+"$BIN" set qr:hello-e2e --device "$UDID" >/dev/null
+wait_field code "org.iso.QRCode:hello-e2e" && pass "QR code delivered via metadata output" || fail "QR metadata"
+
+"$BIN" set code128:ABC-123 --device "$UDID" >/dev/null
+wait_field code "org.iso.Code128:ABC-123" && pass "Code 128 delivered via metadata output" || fail "Code 128 metadata"
+
+"$BIN" render qr:from-an-image --width 600 --height 600 -o "$WORK/qr.png" >/dev/null
+"$BIN" set "image:$WORK/qr.png" --fit fit --device "$UDID" >/dev/null
+wait_field code "org.iso.QRCode:from-an-image" && pass "QR code detected in a user image" || fail "image QR detection"
+
+"$BIN" render code128:IMG-128 --width 800 --height 400 -o "$WORK/c128.png" >/dev/null
+"$BIN" set "image:$WORK/c128.png" --fit fit --device "$UDID" >/dev/null
+wait_field code "org.iso.Code128:IMG-128" && pass "Code 128 detected in a user image" || fail "image Code 128 detection"
+
+"$BIN" set pattern:grid --device "$UDID" >/dev/null
+wait_field code "-" && pass "metadata stops when the code leaves the frame" || fail "stale metadata"
+
+# --- YCbCr formats ------------------------------------------------------------
+"$BIN" set solid:#3366CC --device "$UDID" >/dev/null
+for fmt in 420f 420v; do
+    launch "$fmt"
+    wait_field pixelFormat "$fmt" && wait_color "#3366CC" \
+        && pass "$fmt frames carry the configured colour" || fail "$fmt frame colour"
+done
+
+# --- Front camera ------------------------------------------------------------
+"$BIN" set solid:#11AA55 --position front --device "$UDID" >/dev/null
+launch "" "" front
+wait_field device "Static Sim Cam (Front)" && wait_color "#11AA55" \
+    && pass "front camera (discovery session) shows the front source" || fail "front camera"
+
+# --- Photo capture ------------------------------------------------------------
+"$BIN" set solid:#CC3366 --device "$UDID" --width 1200 --height 900 >/dev/null
+launch "" 1
+wait_field photoEvents "begin,will,did,processed,finished" \
+    && pass "photo capture runs the full delegate sequence" || fail "photo delegate sequence"
+photo="$(field photo)"
+if [ "${photo%% *}" = "1200x900" ] && color_near "${photo##* }" "#CC3366" 4; then
+    pass "photo is a JPEG of the configured frame ($photo)"
+else
+    fail "photo content: got '$photo'"
+fi
+
+echo
+if [ "$failures" -eq 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi

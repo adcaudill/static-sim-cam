@@ -306,9 +306,10 @@ SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
 
 #pragma mark - Connection
 
-/// Frames are delivered exactly as configured (upright). Rotation and
-/// mirroring requests are recorded and reported back so apps that set them
-/// see consistent state, but they are not applied to the pixels.
+/// Video frames and preview are delivered exactly as configured (upright).
+/// Rotation is recorded and reported back; photos encode it the hardware way
+/// (sensor-orientation pixels + EXIF, see SSCPhotoOutput.m). Mirroring is
+/// recorded but not applied.
 @implementation SSCConnection {
     @public AVMediaType _mediaType;
     @public __weak AVCaptureOutput *_output;
@@ -316,8 +317,7 @@ SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
     BOOL _enabled;
     BOOL _mirrored;
     BOOL _autoMirror;
-    CGFloat _rotation;
-    AVCaptureVideoOrientation _orientation;
+    CGFloat _rotation;  // degrees; the single source of truth for orientation
     AVCaptureVideoStabilizationMode _stabilization;
 }
 - (NSArray<AVCaptureInputPort *> *)inputPorts {
@@ -335,11 +335,32 @@ SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
 - (NSArray *)audioChannels { return @[]; }
 
 - (BOOL)isVideoOrientationSupported { return YES; }
-- (AVCaptureVideoOrientation)videoOrientation { return _orientation; }
-- (void)setVideoOrientation:(AVCaptureVideoOrientation)o { _orientation = o; }
+// The deprecated videoOrientation is a view onto videoRotationAngle, as in
+// AVFoundation: landscapeRight is the sensor's native 0°.
+- (AVCaptureVideoOrientation)videoOrientation {
+    switch ((int)_rotation) {
+        case 90: return AVCaptureVideoOrientationPortrait;
+        case 180: return AVCaptureVideoOrientationLandscapeLeft;
+        case 270: return AVCaptureVideoOrientationPortraitUpsideDown;
+        default: return AVCaptureVideoOrientationLandscapeRight;
+    }
+}
+- (void)setVideoOrientation:(AVCaptureVideoOrientation)o {
+    switch (o) {
+        case AVCaptureVideoOrientationPortrait: _rotation = 90; break;
+        case AVCaptureVideoOrientationLandscapeLeft: _rotation = 180; break;
+        case AVCaptureVideoOrientationPortraitUpsideDown: _rotation = 270; break;
+        default: _rotation = 0; break;
+    }
+}
 - (BOOL)isVideoRotationAngleSupported:(CGFloat)a { return fmod(a, 90.0) == 0; }
 - (CGFloat)videoRotationAngle { return _rotation; }
-- (void)setVideoRotationAngle:(CGFloat)a { _rotation = a; }
+- (void)setVideoRotationAngle:(CGFloat)a {
+    if (fmod(a, 90.0) != 0) {
+        [NSException raise:NSInvalidArgumentException format:@"Unsupported videoRotationAngle %g", a];
+    }
+    _rotation = fmod(fmod(a, 360.0) + 360.0, 360.0);
+}
 
 - (BOOL)isVideoMirroringSupported { return YES; }
 - (BOOL)isVideoMirrored { return _mirrored; }
@@ -370,7 +391,6 @@ SSCConnection *SSCMakeConnection(AVMediaType mediaType, AVCaptureOutput *output,
     c->_output = output;
     c->_layer = layer;
     c->_enabled = YES;
-    c->_orientation = AVCaptureVideoOrientationPortrait;
     return c;
 }
 

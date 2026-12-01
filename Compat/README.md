@@ -6,7 +6,7 @@ these apps knows about static-sim-cam.
 
 | Library | Version | Camera found | Barcode scan | Photo | Notes |
 |---|---|---|---|---|---|
-| [expo-camera](apps/expo-camera) | 58.0 (Expo SDK 58) | ✅ | ✅ QR | ⚠️ captured, wrong orientation | [Orientation](#photo-orientation-expo-camera) |
+| [expo-camera](apps/expo-camera) | 58.0 (Expo SDK 58) | ✅ | ✅ QR | ✅ | Crops photos to the preview's aspect (as on hardware) |
 | [react-native-vision-camera](apps/vision-camera) | 5.2 | ✅ | ✅ QR | ✅ | Needs `orientationSource="interface"` ([why](#visioncamera-orientationsource)) |
 
 Last verified on iOS 27.2 (Xcode 27.2). Not yet covered: Flutter `camera`,
@@ -31,7 +31,7 @@ The app writes what it observed to `Documents/status.json`, and `run.sh`
 checks that the camera becomes ready, the configured QR code is scanned, and a
 photo is captured in portrait orientation.
 
-A check listed in an app's `known-issues` file is reported (⚠) but doesn't
+A check listed in an app's `known-issues` file (none currently) is reported (⚠) but doesn't
 fail the run. If a listed check starts passing, the run says so, so the entry
 can be removed.
 
@@ -39,20 +39,7 @@ CI (`.github/workflows/compat.yml`) runs nightly, but only when something
 relevant changed on `main` in the last day. It also runs on PRs that touch
 `Compat/`, and on demand.
 
-## Known issues
-
-### Photo orientation (expo-camera)
-
-Real iPhone cameras capture landscape sensor pixels and record how to rotate
-them separately (EXIF orientation for photos, the connection's rotation for
-video). expo-camera relies on that: in portrait it crops the raw pixels to the
-preview's aspect *as if they were landscape*. static-sim-cam delivers the frame
-upright, so a portrait app gets a landscape strip (1440×664 from a 1440×1920
-frame).
-
-The fix is to emulate the sensor convention: deliver photo pixels in sensor
-orientation with the matching EXIF tag, so the photo still looks exactly like
-the configured frame once displayed. Undecided; see `docs/design.md`.
+## Notes
 
 ### VisionCamera `orientationSource`
 

@@ -119,20 +119,31 @@ then runs on an object that was never initialised. For connections this
 crashed. `SSCDiscardUninitialized` re-classes such objects to an ivar-less
 subclass that deallocates through `NSObject`.
 
-### Orientation model (open decision)
+### Orientation model
 
-Frames are delivered upright, exactly as configured. Real cameras deliver
-landscape sensor pixels and express orientation separately (connection
-rotation for video buffers, EXIF for photos). Libraries written for hardware
-can mis-handle upright frames. expo-camera's photo crop is the first confirmed
-case (see `Compat/README.md`). Options:
+Real cameras deliver landscape sensor pixels and express orientation
+separately: connection rotation for video buffers, EXIF for photos. Libraries
+written for hardware depend on that. expo-camera crops raw photo pixels to the
+preview's aspect *as if they were landscape*, so upright pixels came out as a
+landscape strip.
 
-1. Keep upright delivery and document library quirks.
-2. Emulate the sensor convention for photos only: pixels in sensor
-   orientation plus the matching EXIF tag. The image still looks like the
-   configured frame once displayed.
-3. Emulate it everywhere, including rotating video buffers per the
-   connection's `videoRotationAngle` as hardware does.
+Decision (option B of three):
+
+- **Photos** follow the hardware encoding. With the photo connection at
+  `videoRotationAngle` 90/180/270, the pixels are the configured frame rotated
+  back by that angle, the EXIF orientation is 6/3/8, and `photoDimensions` are
+  the stored pixels. Anything that honours EXIF displays exactly the configured
+  frame. With rotation 0 (the default), pixels are upright and tagged 1.
+  `videoOrientation` is a view onto `videoRotationAngle`, as in AVFoundation.
+- **Video frames and the preview** stay upright, exactly as configured.
+  Rotation is recorded and reported but not applied to video pixels (option
+  C, full emulation, was not chosen). Mirroring is recorded, not applied.
+
+Verified by e2e (rotation 90 → sensor-orientation pixels, EXIF 6, and the grid's
+red corner top-left once displayed) and by the compat apps: expo-camera now
+returns a portrait photo cropped to the preview (884×1920 from 1440×1920, as a
+device would), and VisionCamera reports raw `1920x1440` with orientation
+`right`.
 
 ### Not yet covered
 

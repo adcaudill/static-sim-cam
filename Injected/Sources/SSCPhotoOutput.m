@@ -6,6 +6,14 @@
 // AVCapturePhoto holding a JPEG of the current frame. Configuration setters
 // that would validate against the (absent) capture hardware are accepted and
 // recorded instead.
+//
+// Orientation follows the hardware convention: when the photo connection has
+// a videoRotationAngle (e.g. 90° for portrait), the pixels are stored in
+// sensor orientation (the frame rotated back by that angle) and the EXIF
+// orientation tag says how to rotate them for display. Anything that honours
+// EXIF shows exactly the configured frame; libraries that work on raw pixels
+// (expo-camera crops them) see what a real camera would give them. With no
+// rotation set, pixels are upright and tagged 1.
 
 #import "SSCCaptureInternal.h"
 #import "SSCFrameStore.h"
@@ -17,6 +25,51 @@
 static CMVideoDimensions SSCPhotoDimensions(void) {
     SSCFrameStore *store = [SSCFrameStore shared];
     return (CMVideoDimensions){(int32_t)store.width, (int32_t)store.height};
+}
+
+/// EXIF orientation that displays pixels stored `angle` degrees counter-
+/// clockwise from upright: 0 → 1 (Up), 90 → 6 (Right), 180 → 3 (Down),
+/// 270 → 8 (Left).
+static int SSCExifOrientation(int angle) {
+    switch (angle) {
+        case 90: return kCGImagePropertyOrientationRight;
+        case 180: return kCGImagePropertyOrientationDown;
+        case 270: return kCGImagePropertyOrientationLeft;
+        default: return kCGImagePropertyOrientationUp;
+    }
+}
+
+/// `image` rotated `angle` degrees counter-clockwise (0/90/180/270), +1.
+static CGImageRef SSCCreateRotatedImage(CGImageRef image, int angle) CF_RETURNS_RETAINED {
+    if (angle == 0) return CGImageRetain(image);
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    BOOL quarter = angle == 90 || angle == 270;
+    size_t ow = quarter ? h : w, oh = quarter ? w : h;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, ow, oh, 8, 0, cs,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NULL;
+    // CoreGraphics is y-up, so a positive rotation is counter-clockwise; the
+    // translation brings the rotated image back into the positive quadrant.
+    switch (angle) {
+        case 90: CGContextTranslateCTM(ctx, ow, 0); break;
+        case 180: CGContextTranslateCTM(ctx, ow, oh); break;
+        case 270: CGContextTranslateCTM(ctx, 0, oh); break;
+    }
+    CGContextRotateCTM(ctx, angle * M_PI / 180.0);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
+    CGImageRef rotated = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return rotated;
+}
+
+/// The photo connection's rotation, normalised to 0/90/180/270.
+static int SSCPhotoRotation(AVCapturePhotoOutput *output) {
+    AVCaptureConnection *connection = [output connectionWithMediaType:AVMediaTypeVideo];
+    int angle = (int)lround(connection.videoRotationAngle) % 360;
+    if (angle < 0) angle += 360;
+    return (angle % 90 == 0) ? angle : 0;
 }
 
 #pragma mark - Fakes
@@ -89,9 +142,9 @@ static const CMVideoDimensions kNoDimensions = {0, 0};
 - (NSString *)description { return [NSString stringWithFormat:@"<SSCPhoto %@>", _resolved]; }
 @end
 
-static NSDictionary *SSCPhotoMetadata(CMVideoDimensions d) {
+static NSDictionary *SSCPhotoMetadata(CMVideoDimensions d, int exifOrientation) {
     return @{
-        (id)kCGImagePropertyOrientation: @1,
+        (id)kCGImagePropertyOrientation: @(exifOrientation),
         (id)kCGImagePropertyPixelWidth: @(d.width),
         (id)kCGImagePropertyPixelHeight: @(d.height),
         (id)kCGImagePropertyTIFFDictionary: @{
@@ -148,7 +201,11 @@ static void ssc_capturePhoto(AVCapturePhotoOutput *self, SEL _cmd, AVCapturePhot
                     format:@"-[AVCapturePhotoOutput capturePhotoWithSettings:delegate:] No active and enabled video connection"];
     }
 
-    CMVideoDimensions dims = SSCPhotoDimensions();
+    // Like hardware, photoDimensions are those of the stored (sensor) pixels.
+    int rotation = SSCPhotoRotation(self);
+    CMVideoDimensions frame = SSCPhotoDimensions();
+    CMVideoDimensions dims = (rotation == 90 || rotation == 270)
+        ? (CMVideoDimensions){frame.height, frame.width} : frame;
     SSCResolvedPhotoSettings *resolved = [SSCResolvedPhotoSettings alloc];
     resolved->_uniqueID = settings.uniqueID;
     resolved->_dimensions = dims;
@@ -166,12 +223,14 @@ static void ssc_capturePhoto(AVCapturePhotoOutput *self, SEL _cmd, AVCapturePhot
                 [delegate captureOutput:self didCapturePhotoForResolvedSettings:resolved];
             }
 
-            CGImageRef image = [[SSCFrameStore shared] copyImageForPosition:position];
+            CGImageRef upright = [[SSCFrameStore shared] copyImageForPosition:position];
+            CGImageRef image = upright ? SSCCreateRotatedImage(upright, rotation) : NULL;
+            if (upright) CGImageRelease(upright);
             SSCPhoto *photo = [SSCPhoto alloc];
             photo->_image = (__bridge_transfer id)image;
             photo->_timestamp = CMClockGetTime(CMClockGetHostTimeClock());
             photo->_resolved = resolved;
-            photo->_metadata = SSCPhotoMetadata(dims);
+            photo->_metadata = SSCPhotoMetadata(dims, SSCExifOrientation(rotation));
             photo->_jpeg = image ? SSCJPEGData(image, photo->_metadata) : nil;
             NSError *error = photo->_jpeg ? nil
                 : [NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorUnknown
@@ -182,7 +241,8 @@ static void ssc_capturePhoto(AVCapturePhotoOutput *self, SEL _cmd, AVCapturePhot
             if ([delegate respondsToSelector:@selector(captureOutput:didFinishCaptureForResolvedSettings:error:)]) {
                 [delegate captureOutput:self didFinishCaptureForResolvedSettings:resolved error:error];
             }
-            SSCLog(@"photo %lld delivered (%dx%d, %lu bytes)", resolved->_uniqueID, dims.width, dims.height,
+            SSCLog(@"photo %lld delivered (%dx%d, rotation %d, EXIF %d, %lu bytes)", resolved->_uniqueID,
+                   dims.width, dims.height, rotation, SSCExifOrientation(rotation),
                    (unsigned long)photo->_jpeg.length);
         }
     });

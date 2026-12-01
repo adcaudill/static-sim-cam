@@ -62,9 +62,10 @@ wait_color() {
     return 1
 }
 
-launch() {  # launch [FIXTURE_PIXEL_FORMAT] [FIXTURE_CAPTURE_PHOTO] [FIXTURE_POSITION] [FIXTURE_WIRING]
+launch() {  # launch [PIXEL_FORMAT] [CAPTURE_PHOTO] [POSITION] [WIRING] [PHOTO_ROTATION]  (FIXTURE_*)
     SIMCTL_CHILD_FIXTURE_PIXEL_FORMAT="${1:-}" SIMCTL_CHILD_FIXTURE_CAPTURE_PHOTO="${2:-}" \
     SIMCTL_CHILD_FIXTURE_POSITION="${3:-}" SIMCTL_CHILD_FIXTURE_WIRING="${4:-}" \
+    SIMCTL_CHILD_FIXTURE_PHOTO_ROTATION="${5:-}" \
         "$BIN" launch "$BUNDLE" --device "$UDID" --grant-camera >/dev/null
     rm -f "$(status_file)"
 }
@@ -139,6 +140,22 @@ if [ "${photo%% *}" = "1200x900" ] && color_near "${photo##* }" "#CC3366" 4; the
     pass "photo is a JPEG of the configured frame ($photo)"
 else
     fail "photo content: got '$photo'"
+fi
+[ "$(field photoRaw)" = "1200x900 exif 1" ] && pass "unrotated photo: upright pixels, EXIF 1" \
+    || fail "unrotated photo: got '$(field photoRaw)'"
+
+# Portrait capture (rotation 90): pixels in sensor orientation + EXIF 6, so the
+# displayed photo is exactly the configured frame. The grid's red corner must
+# end up top-left once EXIF is applied.
+"$BIN" set pattern:grid --device "$UDID" --width 640 --height 480 >/dev/null
+launch "" 1 "" "" 90
+wait_field photoRaw "480x640 exif 6" && pass "rotation 90: sensor-orientation pixels, EXIF 6" \
+    || fail "rotation 90: raw '$(field photoRaw)'"
+oriented="$(field photo)"; topleft="$(field photoTopLeft)"
+if [ "${oriented%% *}" = "640x480" ] && color_near "$topleft" "#FF0000" 12; then
+    pass "rotation 90: displayed photo matches the configured frame ($oriented, top-left $topleft)"
+else
+    fail "rotation 90: displayed '$oriented', top-left '$topleft'"
 fi
 
 # --- Simulator-wide injection (arm) -----------------------------------------------

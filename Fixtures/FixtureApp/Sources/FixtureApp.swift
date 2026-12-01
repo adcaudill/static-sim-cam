@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import ImageIO
 import SwiftUI
 
 /// A deliberately ordinary camera app: discovers the default video device,
@@ -68,6 +69,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     let session = AVCaptureSession()
     let photoOutput = AVCapturePhotoOutput()
     var photo = "-"
+    var photoRaw = "-"
+    var photoTopLeft = "-"
     var photoEvents: [String] = []
     private var photoRequested = false
     var deviceName = "none"
@@ -89,6 +92,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             "code": currentCode,
             "pixelFormat": pixelFormat, "wiringError": wiringError,
             "photo": photo, "photoEvents": photoEvents.joined(separator: ","),
+            "photoRaw": photoRaw, "photoTopLeft": photoTopLeft,
             "running": session.isRunning,
         ]
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("status.json")
@@ -172,6 +176,11 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 photoRequested = true
                 let settings = AVCapturePhotoSettings()
                 settings.photoQualityPrioritization = .speed
+                // FIXTURE_PHOTO_ROTATION=90|180|270 sets the photo connection's angle.
+                if let angle = ProcessInfo.processInfo.environment["FIXTURE_PHOTO_ROTATION"].flatMap(Double.init),
+                   let connection = photoOutput.connection(with: .video) {
+                    connection.videoRotationAngle = angle
+                }
                 photoOutput.capturePhoto(with: settings, delegate: self)
             }
             frameCount += 1
@@ -218,7 +227,9 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         photoEvent("processed")
-        guard error == nil, let data = photo.fileDataRepresentation(), let image = CIImage(data: data) else {
+        // Oriented: what a viewer that honours EXIF shows. Raw: the stored pixels.
+        guard error == nil, let data = photo.fileDataRepresentation(),
+              let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             DispatchQueue.main.async { [self] in self.photo = "error: \(error?.localizedDescription ?? "no data")" }
             return
         }
@@ -228,7 +239,24 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                               bounds: CGRect(x: e.midX, y: e.midY, width: 1, height: 1),
                               format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         let summary = String(format: "%dx%d #%02X%02X%02X", Int(e.width), Int(e.height), rgba[0], rgba[1], rgba[2])
-        DispatchQueue.main.async { [self] in self.photo = summary }
+        // Top-left of the oriented image (Core Image is y-up), a few pixels in.
+        Self.ciContext.render(image, toBitmap: &rgba, rowBytes: 4,
+                              bounds: CGRect(x: e.minX + 4, y: e.maxY - 5, width: 1, height: 1),
+                              format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        let topLeft = String(format: "#%02X%02X%02X", rgba[0], rgba[1], rgba[2])
+        var raw = "?"
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            let w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+            let h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+            let exif = props[kCGImagePropertyOrientation] as? Int ?? 1
+            raw = "\(w)x\(h) exif \(exif)"
+        }
+        DispatchQueue.main.async { [self] in
+            self.photo = summary
+            self.photoRaw = raw
+            self.photoTopLeft = topLeft
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings,

@@ -41,11 +41,12 @@ file changes.
 | `AVCaptureVideoDataOutput` | 30 fps sample buffers in the requested format: BGRA, 420f (the default) or 420v. Late frames are dropped when `alwaysDiscardsLateVideoFrames` is set |
 | `AVCaptureVideoPreviewLayer` | Shows the frame and honours `videoGravity`. Coordinate conversions and `transformedMetadataObject(for:)` work |
 | `AVCaptureMetadataOutput` | Generated codes are reported with their exact payload and position. Codes inside images are found with Vision, falling back to Core Image for QR. `rectOfInterest` is respected |
-| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame |
+| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame. Orientation is encoded as hardware does it: with a connection rotation set, pixels are in sensor orientation plus a matching EXIF tag, so the displayed photo is the configured frame |
 
-Frames are delivered **upright and unrotated, exactly as configured**.
-Connection rotation and mirroring requests are recorded and reported back, but
-they don't change the pixels. To test a portrait app, use a portrait frame
+Video frames and the preview are delivered **upright and unrotated, exactly
+as configured**. Connection rotation and mirroring requests are recorded and
+reported back, but they don't change video pixels. Photos follow the hardware
+encoding described above. To test a portrait app, use a portrait frame
 (`--width 1440 --height 1920`).
 
 Apps that wire sessions by hand (`addInputWithNoConnections`,

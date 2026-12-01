@@ -34,6 +34,10 @@ for arch in $ARCHS; do
         -dynamiclib \
         -fobjc-arc \
         -O2 -Wall -Wextra -Wno-unused-parameter -Werror \
+        `# The fakes implement deprecated AVFoundation API on purpose (apps still` \
+        `# call it), and which symbols are deprecated varies by SDK. Keep the` \
+        `# warnings visible, but don't fail the build on them.` \
+        -Wno-error=deprecated-declarations \
         -I "$ROOT/Sources/SSCRender/include" \
         -I "$ROOT/Injected/Sources" \
         -framework Foundation -framework UIKit -framework AVFoundation \

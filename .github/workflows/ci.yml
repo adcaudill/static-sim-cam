@@ -15,16 +15,6 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && swift --version
 
-      # Booting takes minutes on a hosted runner. Start it now so it overlaps
-      # the tests and builds; "Wait for simulator" blocks on it just before e2e.
-      - name: Start simulator boot
-        id: sim
-        run: |
-          UDID=$(xcrun simctl list devices available --json \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/sim-boot.log" 2>&1 &
-
       - name: Unit tests
         run: make test
 
@@ -40,9 +30,17 @@ jobs:
       - name: Build fixture app
         run: brew install xcodegen && make fixture
 
-      - name: Wait for simulator
+      # Booted last, on its own: while a simulator boots, Xcode tooling (xcrun,
+      # SwiftPM, xcodebuild) stalls, so starting it earlier only moves the
+      # ~4 min into whichever step runs next (tried; no wall-clock gain).
+      - name: Boot simulator
+        id: sim
         run: |
-          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b || { cat "$RUNNER_TEMP/sim-boot.log"; exit 1; }
+          UDID=$(xcrun simctl list devices available --json \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
 
       # Reuses the builds above (make skips up-to-date targets).
       - name: End-to-end smoke

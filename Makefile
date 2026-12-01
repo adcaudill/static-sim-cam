@@ -1,4 +1,4 @@
-.PHONY: build cli dylib test fixture privacy e2e e2e-xcuitest install clean
+.PHONY: build cli dylib test fixture privacy e2e e2e-xcuitest compat install clean
 
 PREFIX ?= /usr/local
 BUILD  := build
@@ -54,6 +54,12 @@ e2e: build fixture
 # make e2e-xcuitest UDID=<booted simulator udid>
 e2e-xcuitest: build fixture
 	Scripts/e2e-xcuitest.sh $(UDID)
+
+# Third-party camera libraries (slow: React Native + CocoaPods builds).
+# make compat UDID=<booted simulator udid> [COMPAT_APPS="expo-camera vision-camera"]
+COMPAT_APPS ?= $(notdir $(wildcard Compat/apps/*))
+compat: build
+	@set -e; for app in $(COMPAT_APPS); do Compat/run.sh $$app $(UDID); done
 
 install: build
 	install -d $(PREFIX)/bin $(PREFIX)/lib/static-sim-cam

@@ -100,6 +100,72 @@ that file: device names, frame flow, exact centre colour per pixel format,
 metadata for generated and detected codes, front camera, photo delegate
 sequence and photo content.
 
+### Manually wired sessions
+
+Some apps (VisionCamera 5, multi-output apps) build the graph themselves:
+`addInputWithNoConnections`, `addOutputWithNoConnections`, then
+`AVCaptureConnection(inputPorts:output:)` or
+`(inputPort:videoPreviewLayer:)` and `addConnection`. To support that:
+
+- `SSCDeviceInput` exposes `SSCInputPort`s for video and metadata objects.
+- The connection initialisers return an `SSCConnection` carrying those ports.
+- `canAddConnection`/`addConnection`/`removeConnection` attach it to its
+  output or preview layer.
+- The `…WithNoConnections` variants no longer create automatic connections.
+
+**Replaced allocations.** When an `-init` hook returns a fake instead of
+`self`, ARC releases the original allocation, and AVFoundation's `-dealloc`
+then runs on an object that was never initialised. For connections this
+crashed. `SSCDiscardUninitialized` re-classes such objects to an ivar-less
+subclass that deallocates through `NSObject`.
+
+### Orientation model
+
+Real cameras deliver landscape sensor pixels and express orientation
+separately: connection rotation for video buffers, EXIF for photos. Libraries
+written for hardware depend on that. expo-camera crops raw photo pixels to the
+preview's aspect *as if they were landscape*, so upright pixels came out as a
+landscape strip.
+
+Decision (option B of three):
+
+- **Photos** follow the hardware encoding. With the photo connection at
+  `videoRotationAngle` 90/180/270, the pixels are the configured frame rotated
+  back by that angle, the EXIF orientation is 6/3/8, and `photoDimensions` are
+  the stored pixels. Anything that honours EXIF displays exactly the configured
+  frame. With rotation 0 (the default), pixels are upright and tagged 1.
+  `videoOrientation` is a view onto `videoRotationAngle`, as in AVFoundation.
+- **Video frames and the preview** stay upright, exactly as configured.
+  Rotation is recorded and reported but not applied to video pixels (option
+  C, full emulation, was not chosen). Mirroring is recorded, not applied.
+
+Verified by e2e (rotation 90 → sensor-orientation pixels, EXIF 6, and the grid's
+red corner top-left once displayed) and by the compat apps: expo-camera now
+returns a portrait photo cropped to the preview (884×1920 from 1440×1920, as a
+device would), and VisionCamera reports raw `1920x1440` with orientation
+`right`.
+
+### CI
+
+Two workflows, both kept off the macOS runners unless they're needed:
+
+| Workflow | Runs when | Jobs |
+|---|---|---|
+| `ci.yml` | pushes to `main` and PRs touching `Sources`, `Tests`, `Injected`, `Fixtures`, `Scripts`, `Makefile`, `Package.*` or the workflow; manual | `build-test` (unit tests, fat build, privacy, doctor) and `e2e` (smoke + XCUITest), in parallel |
+| `compat.yml` | nightly if relevant files changed on `main` in the last 25 hours; PRs touching `Compat/` (except Markdown) or the workflow; manual | one job per compat app |
+
+GitHub evaluates `pull_request` path filters against the *whole PR diff*, so
+on their own they re-run everything on every push to a PR that once touched a
+filtered path. Each workflow therefore starts with a cheap Ubuntu `changes`
+job (`Scripts/ci-should-run.sh`). For pushes to an open PR it diffs the push
+itself (`before..after`) and skips the macOS jobs if nothing relevant
+changed, falling back to running after a force-push. Superseded PR runs are
+cancelled; runs on `main` are not.
+
+On hosted runners, build before booting the simulator
+(`Scripts/ci-boot-simulator.sh`): a booting, and freshly booted, simulator
+slows builds about 6x.
+
 ### Not yet covered
 
 - `UIImagePickerController` camera UI.

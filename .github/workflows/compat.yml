@@ -1,0 +1,81 @@
+name: Compat
+
+# Third-party camera libraries (Compat/apps) against the virtual camera.
+# Builds are slow (React Native + CocoaPods), so this does not run per PR
+# unless the compat apps themselves change:
+#   - nightly, but only if something that can affect the results changed on
+#     main in the last 24 hours (library versions are pinned by lockfiles)
+#   - on PRs that touch Compat/ or this workflow. GitHub evaluates PR path
+#     filters against the whole PR diff, so on later pushes to such a PR the
+#     `changes` job also checks that *that push* touched them
+#   - manually (workflow_dispatch), always
+on:
+  schedule:
+    - cron: "17 6 * * *"  # 06:17 UTC daily
+  pull_request:
+    paths:
+      - "Compat/**"
+      - "!Compat/**/*.md"  # docs can't change results
+      - ".github/workflows/compat.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: compat-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 100
+      - id: check
+        name: Anything relevant changed?
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: >-
+          Scripts/ci-should-run.sh
+          "Compat :(exclude,glob)Compat/**/*.md .github/workflows/compat.yml"
+          "Sources Injected Compat :(exclude,glob)Compat/**/*.md Makefile Package.swift Package.resolved .github/workflows/compat.yml"
+          >> "$GITHUB_OUTPUT"
+
+  compat:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [expo-camera, vision-camera]
+    name: compat (${{ matrix.app }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: Compat/apps/${{ matrix.app }}/package-lock.json
+
+      # The simulator only runs the host architecture.
+      - name: Build CLI + simulator dylib (host arch)
+        run: ARCHS=$(uname -m) make build
+
+      - name: Build ${{ matrix.app }}
+        run: Compat/run.sh ${{ matrix.app }} build
+
+      # After building: a booting simulator slows builds ~6x on hosted runners.
+      - name: Boot simulator
+        id: sim
+        run: |
+          udid="$(Scripts/ci-boot-simulator.sh)"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Run ${{ matrix.app }} with the virtual camera
+        run: Compat/run.sh ${{ matrix.app }} test ${{ steps.sim.outputs.udid }}

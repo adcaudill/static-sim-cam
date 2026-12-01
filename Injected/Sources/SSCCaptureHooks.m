@@ -125,10 +125,20 @@ static SSCConnection *SSCConnectionFor(id outputOrLayer) {
 
 static SSCConnection *SSCAttachConnection(id outputOrLayer, AVCaptureSession *session) {
     BOOL isLayer = [outputOrLayer isKindOfClass:[AVCaptureVideoPreviewLayer class]];
-    SSCConnection *c = SSCMakeConnection(AVMediaTypeVideo, isLayer ? nil : outputOrLayer,
+    AVMediaType mediaType = [outputOrLayer isKindOfClass:[AVCaptureMetadataOutput class]]
+        ? AVMediaTypeMetadataObject : AVMediaTypeVideo;
+    SSCConnection *c = SSCMakeConnection(mediaType, isLayer ? nil : outputOrLayer,
                                          isLayer ? outputOrLayer : nil);
     __weak AVCaptureSession *weakSession = session;
     c.deviceProvider = ^SSCDevice *{ return SSCSessionDevice(weakSession); };
+    c.portsProvider = ^NSArray<AVCaptureInputPort *> *{
+        AVCaptureSession *strong = weakSession;
+        for (AVCaptureInput *input in strong.inputs) {
+            SSCInputPort *port = SSCPortForInput(input, mediaType);
+            if (port) return @[port];
+        }
+        return @[];
+    };
     objc_setAssociatedObject(outputOrLayer, kConnectionKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return c;
 }
@@ -375,7 +385,8 @@ static IMP o_inputInit, o_inputFactory;
 static SSC_INIT_RESULT ssc_inputInit(SSC_INIT_SELF self, SEL _cmd, AVCaptureDevice *device, NSError **error) {
     if ([device isKindOfClass:[SSCDevice class]]) {
         if (error) *error = nil;
-        return SSCMakeDeviceInput((SSCDevice *)device);  // never run the native initialiser
+        SSCDiscardUninitialized(self);  // never run the native initialiser (or its -dealloc)
+        return SSCMakeDeviceInput((SSCDevice *)device);
     }
     return ((SSCInitDeviceIMP)o_inputInit)(self, _cmd, device, error);
 }
@@ -443,6 +454,18 @@ static void ssc_addOutput(AVCaptureSession *self, SEL _cmd, AVCaptureOutput *out
     SSCAttachConnection(output, self);
 }
 
+/// addOutputWithNoConnections: — the app will wire it with addConnection:.
+static void ssc_addOutputNoConn(AVCaptureSession *self, SEL _cmd, AVCaptureOutput *output) {
+    if (!ssc_canAddOutput(self, _cmd, output)) {
+        [NSException raise:NSInvalidArgumentException format:@"Cannot add output %@ to session", output];
+    }
+    SSCSessionState *state = SSCState(self);
+    [gLock lock];
+    [state.outputs addObject:output];
+    [gLock unlock];
+    SSCSetOwnerSession(output, self);
+}
+
 static void ssc_removeOutput(AVCaptureSession *self, SEL _cmd, AVCaptureOutput *output) {
     SSCSessionState *state = SSCState(self);
     [gLock lock];
@@ -467,6 +490,93 @@ static NSArray *ssc_sessionConnections(AVCaptureSession *self, SEL _cmd) {
         if (c) [connections addObject:c];
     }
     return connections;
+}
+
+#pragma mark - Manually built connections
+
+static void SSCLayerAttach(AVCaptureVideoPreviewLayer *layer, AVCaptureSession *session, BOOL autoConnect);
+
+/// AVCaptureConnection(inputPorts:output:) / (inputPort:videoPreviewLayer:)
+/// with our ports would reach AVFoundation's native initialiser with a port
+/// it never created. Return a fake connection carrying those ports instead.
+typedef SSC_INIT_RESULT (*SSCInitPortsOutputIMP)(SSC_INIT_SELF, SEL, id, id);
+static IMP o_connInitPortsOutput, o_connInitPortLayer, o_connFactoryPortsOutput, o_connFactoryPortLayer;
+
+static SSCDevice *SSCDeviceForPorts(NSArray<AVCaptureInputPort *> *ports) {
+    for (AVCaptureInputPort *port in ports) {
+        if ([port isKindOfClass:[SSCInputPort class]]) {
+            return (SSCDevice *)((AVCaptureDeviceInput *)port.input).device;
+        }
+    }
+    return nil;
+}
+
+static SSCConnection *SSCMakeManualConnection(NSArray<AVCaptureInputPort *> *ports, AVCaptureOutput *output,
+                                              AVCaptureVideoPreviewLayer *layer) {
+    SSCDevice *device = SSCDeviceForPorts(ports);
+    SSCConnection *c = SSCMakeConnection(ports.firstObject.mediaType ?: AVMediaTypeVideo, output, layer);
+    c.ports = ports;
+    c.deviceProvider = ^SSCDevice *{ return device; };
+    return c;
+}
+
+static SSC_INIT_RESULT ssc_connInitPortsOutput(SSC_INIT_SELF self, SEL _cmd, NSArray *ports, AVCaptureOutput *output) {
+    if (SSCDeviceForPorts(ports)) {
+        SSCDiscardUninitialized(self);
+        return SSCMakeManualConnection(ports, output, nil);
+    }
+    return ((SSCInitPortsOutputIMP)o_connInitPortsOutput)(self, _cmd, ports, output);
+}
+
+static SSC_INIT_RESULT ssc_connInitPortLayer(SSC_INIT_SELF self, SEL _cmd, AVCaptureInputPort *port,
+                                             AVCaptureVideoPreviewLayer *layer) {
+    if (port && SSCDeviceForPorts(@[port])) {
+        SSCDiscardUninitialized(self);
+        return SSCMakeManualConnection(@[port], nil, layer);
+    }
+    return ((SSCInitPortsOutputIMP)o_connInitPortLayer)(self, _cmd, port, layer);
+}
+
+static id ssc_connFactoryPortsOutput(id self, SEL _cmd, NSArray *ports, AVCaptureOutput *output) {
+    if (SSCDeviceForPorts(ports)) return SSCMakeManualConnection(ports, output, nil);
+    return ((id (*)(id, SEL, id, id))o_connFactoryPortsOutput)(self, _cmd, ports, output);
+}
+
+static id ssc_connFactoryPortLayer(id self, SEL _cmd, AVCaptureInputPort *port, AVCaptureVideoPreviewLayer *layer) {
+    if (port && SSCDeviceForPorts(@[port])) return SSCMakeManualConnection(@[port], nil, layer);
+    return ((id (*)(id, SEL, id, id))o_connFactoryPortLayer)(self, _cmd, port, layer);
+}
+
+static BOOL ssc_canAddConnection(AVCaptureSession *self, SEL _cmd, AVCaptureConnection *connection) {
+    if (![connection isKindOfClass:[SSCConnection class]]) return NO;  // no native graph to connect into
+    SSCConnection *c = (SSCConnection *)connection;
+    if (c.output) return SSCOwnerSession(c.output) == self && SSCConnectionFor(c.output) == nil;
+    return c.layer != nil;
+}
+
+static void ssc_addConnection(AVCaptureSession *self, SEL _cmd, AVCaptureConnection *connection) {
+    if (!ssc_canAddConnection(self, _cmd, connection)) {
+        [NSException raise:NSInvalidArgumentException format:@"Cannot add connection %@ to session", connection];
+    }
+    SSCConnection *c = (SSCConnection *)connection;
+    if (c.output) {
+        objc_setAssociatedObject(c.output, kConnectionKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        AVCaptureVideoPreviewLayer *layer = c.layer;
+        objc_setAssociatedObject(layer, kConnectionKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(layer, kLayerSessionKey)) SSCLayerAttach(layer, self, NO);
+        SSCRefreshLayers(self);
+    }
+}
+
+static void ssc_removeConnection(AVCaptureSession *self, SEL _cmd, AVCaptureConnection *connection) {
+    if (![connection isKindOfClass:[SSCConnection class]]) return;
+    SSCConnection *c = (SSCConnection *)connection;
+    id owner = c.output ?: c.layer;
+    if (owner && SSCConnectionFor(owner) == c) {
+        objc_setAssociatedObject(owner, kConnectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (c.layer) SSCRefreshLayers(self);
 }
 
 /// Flips running state the way AVFoundation reports it: KVO on `running`
@@ -530,7 +640,7 @@ static NSArray *ssc_outputConnections(AVCaptureOutput *self, SEL _cmd) {
 
 static AVCaptureConnection *ssc_outputConnectionWithMediaType(AVCaptureOutput *self, SEL _cmd, AVMediaType type) {
     SSCConnection *c = SSCConnectionFor(self);
-    if (c) return [type isEqualToString:AVMediaTypeVideo] ? c : nil;
+    if (c) return [type isEqualToString:c.mediaType] ? c : nil;
     return ((id (*)(id, SEL, id))o_outputConnectionWithMediaType)(self, _cmd, type);
 }
 
@@ -604,14 +714,18 @@ static IMP o_layerInitSession, o_layerInitNoConn, o_layerSetGravity, o_layerTran
 
 /// Attaches `session` without the native setter, which would try to build a
 /// preview graph from a source-less session.
-static void SSCLayerSetSession(AVCaptureVideoPreviewLayer *layer, AVCaptureSession *session) {
+static void SSCLayerAttach(AVCaptureVideoPreviewLayer *layer, AVCaptureSession *session, BOOL autoConnect) {
     objc_setAssociatedObject(layer, kLayerSessionKey, session, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (session) SSCAttachConnection(layer, session);
-    else objc_setAssociatedObject(layer, kConnectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (session && autoConnect) SSCAttachConnection(layer, session);
+    else if (!session) objc_setAssociatedObject(layer, kConnectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_async(dispatch_get_main_queue(), ^{
         [gLayers addObject:layer];
         SSCRefreshLayer(layer);
     });
+}
+
+static void SSCLayerSetSession(AVCaptureVideoPreviewLayer *layer, AVCaptureSession *session) {
+    SSCLayerAttach(layer, session, YES);
 }
 
 static SSC_INIT_RESULT ssc_layerInitSession(SSC_INIT_SELF self, SEL _cmd, AVCaptureSession *session) {
@@ -622,8 +736,12 @@ static SSC_INIT_RESULT ssc_layerInitSession(SSC_INIT_SELF self, SEL _cmd, AVCapt
 
 static SSC_INIT_RESULT ssc_layerInitNoConn(SSC_INIT_SELF self, SEL _cmd, AVCaptureSession *session) {
     AVCaptureVideoPreviewLayer *layer = ((SSCInitSessionIMP)o_layerInitNoConn)(self, _cmd, nil);
-    if (layer && session) SSCLayerSetSession(layer, session);
+    if (layer && session) SSCLayerAttach(layer, session, NO);  // app adds the connection itself
     return layer;
+}
+
+static void ssc_layerSetSessionNoConn(AVCaptureVideoPreviewLayer *self, SEL _cmd, AVCaptureSession *session) {
+    SSCLayerAttach(self, session, NO);
 }
 
 static void ssc_layerSetSession(AVCaptureVideoPreviewLayer *self, SEL _cmd, AVCaptureSession *session) {
@@ -728,7 +846,20 @@ void SSCInstallCaptureHooks(void) {
         SSCSwizzleInstance(S, @selector(inputs), (IMP)ssc_inputs, NULL);
         SSCSwizzleInstance(S, @selector(canAddOutput:), (IMP)ssc_canAddOutput, NULL);
         SSCSwizzleInstance(S, @selector(addOutput:), (IMP)ssc_addOutput, NULL);
-        SSCSwizzleInstance(S, @selector(addOutputWithNoConnections:), (IMP)ssc_addOutput, NULL);
+        SSCSwizzleInstance(S, @selector(addOutputWithNoConnections:), (IMP)ssc_addOutputNoConn, NULL);
+        SSCSwizzleInstance(S, @selector(canAddConnection:), (IMP)ssc_canAddConnection, NULL);
+        SSCSwizzleInstance(S, @selector(addConnection:), (IMP)ssc_addConnection, NULL);
+        SSCSwizzleInstance(S, @selector(removeConnection:), (IMP)ssc_removeConnection, NULL);
+
+        Class C = [AVCaptureConnection class];
+        SSCSwizzleInstance(C, @selector(initWithInputPorts:output:), (IMP)ssc_connInitPortsOutput,
+                           &o_connInitPortsOutput);
+        SSCSwizzleInstance(C, @selector(initWithInputPort:videoPreviewLayer:), (IMP)ssc_connInitPortLayer,
+                           &o_connInitPortLayer);
+        SSCSwizzleClass(C, @selector(connectionWithInputPorts:output:), (IMP)ssc_connFactoryPortsOutput,
+                        &o_connFactoryPortsOutput);
+        SSCSwizzleClass(C, @selector(connectionWithInputPort:videoPreviewLayer:), (IMP)ssc_connFactoryPortLayer,
+                        &o_connFactoryPortLayer);
         SSCSwizzleInstance(S, @selector(removeOutput:), (IMP)ssc_removeOutput, NULL);
         SSCSwizzleInstance(S, @selector(outputs), (IMP)ssc_outputs, NULL);
         SSCSwizzleInstance(S, @selector(connections), (IMP)ssc_sessionConnections, NULL);
@@ -766,7 +897,7 @@ void SSCInstallCaptureHooks(void) {
         SSCSwizzleInstance(L, @selector(initWithSessionWithNoConnection:), (IMP)ssc_layerInitNoConn,
                            &o_layerInitNoConn);
         SSCSwizzleInstance(L, @selector(setSession:), (IMP)ssc_layerSetSession, NULL);
-        SSCSwizzleInstance(L, @selector(setSessionWithNoConnection:), (IMP)ssc_layerSetSession, NULL);
+        SSCSwizzleInstance(L, @selector(setSessionWithNoConnection:), (IMP)ssc_layerSetSessionNoConn, NULL);
         SSCSwizzleInstance(L, @selector(session), (IMP)ssc_layerSession, NULL);
         SSCSwizzleInstance(L, @selector(connection), (IMP)ssc_layerConnection, NULL);
         SSCSwizzleInstance(L, @selector(isPreviewing), (IMP)ssc_layerIsPreviewing, NULL);

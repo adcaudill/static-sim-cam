@@ -1,0 +1,15 @@
+{
+  "expo": {
+    "name": "SSC expo-camera",
+    "slug": "ssc-compat-expo-camera",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "ios": {
+      "bundleIdentifier": "dev.staticsimcam.compat.expocamera",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Compatibility test for static-sim-cam."
+      }
+    },
+    "plugins": ["expo-camera"]
+  }
+}

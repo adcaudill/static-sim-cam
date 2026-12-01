@@ -238,17 +238,65 @@ NSArray<SSCDevice *> *SSCAllDevices(void) {
 
 #pragma mark - Input
 
+@implementation SSCInputPort {
+    @public __weak SSCDeviceInput *_input;
+    @public AVMediaType _mediaType;
+    BOOL _enabled;
+}
+- (AVCaptureInput *)input { return _input; }
+- (AVMediaType)mediaType { return _mediaType; }
+- (CMFormatDescriptionRef)formatDescription { return SSCFormatDescription(); }
+- (BOOL)isEnabled { return _enabled; }
+- (void)setEnabled:(BOOL)e { _enabled = e; }
+- (CMClockRef)clock { return CMClockGetHostTimeClock(); }
+- (AVCaptureDeviceType)sourceDeviceType { return AVCaptureDeviceTypeBuiltInWideAngleCamera; }
+- (AVCaptureDevicePosition)sourceDevicePosition { return _input.device.position; }
+- (NSString *)description { return [NSString stringWithFormat:@"<SSCInputPort %@ %@>", _mediaType, _input]; }
+@end
+
+/// A camera input exposes a video port and a metadata-object port (which
+/// AVCaptureMetadataOutput connects to), like a real one.
 @implementation SSCDeviceInput {
     @public SSCDevice *_sscDevice;
+    NSArray<SSCInputPort *> *_ports;
 }
 - (AVCaptureDevice *)device { return _sscDevice; }
-- (NSArray<AVCaptureInputPort *> *)ports { return @[]; }
+- (NSArray<AVCaptureInputPort *> *)ports {
+    @synchronized (self) {
+        if (!_ports) {
+            NSMutableArray *ports = [NSMutableArray array];
+            for (AVMediaType type in @[AVMediaTypeVideo, AVMediaTypeMetadataObject]) {
+                SSCInputPort *port = [SSCInputPort alloc];
+                port->_input = self;
+                port->_mediaType = type;
+                [port setEnabled:YES];
+                [ports addObject:port];
+            }
+            _ports = ports;
+        }
+        return _ports;
+    }
+}
+- (SSCInputPort *)portForMediaType:(AVMediaType)type {
+    for (SSCInputPort *port in self.ports) if ([port.mediaType isEqualToString:type]) return port;
+    return nil;
+}
+- (NSArray<AVCaptureInputPort *> *)portsWithMediaType:(AVMediaType)t sourceDeviceType:(AVCaptureDeviceType)d
+                                   sourceDevicePosition:(AVCaptureDevicePosition)p {
+    if (!t) return self.ports;
+    SSCInputPort *port = [self portForMediaType:t];
+    return port ? @[port] : @[];
+}
 - (BOOL)unifiedAutoExposureDefaultsEnabled { return NO; }
 - (void)setUnifiedAutoExposureDefaultsEnabled:(BOOL)e {}
 - (CMTime)videoMinFrameDurationOverride { return kCMTimeInvalid; }
 - (void)setVideoMinFrameDurationOverride:(CMTime)t {}
 - (NSString *)description { return [NSString stringWithFormat:@"<SSCDeviceInput %@>", _sscDevice.localizedName]; }
 @end
+
+SSCInputPort *SSCPortForInput(AVCaptureInput *input, AVMediaType mediaType) {
+    return [input isKindOfClass:[SSCDeviceInput class]] ? [(SSCDeviceInput *)input portForMediaType:mediaType] : nil;
+}
 
 SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
     SSCDeviceInput *input = [SSCDeviceInput alloc];
@@ -258,9 +306,10 @@ SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
 
 #pragma mark - Connection
 
-/// Frames are delivered exactly as configured (upright). Rotation and
-/// mirroring requests are recorded and reported back so apps that set them
-/// see consistent state, but they are not applied to the pixels.
+/// Video frames and preview are delivered exactly as configured (upright).
+/// Rotation is recorded and reported back; photos encode it the hardware way
+/// (sensor-orientation pixels + EXIF, see SSCPhotoOutput.m). Mirroring is
+/// recorded but not applied.
 @implementation SSCConnection {
     @public AVMediaType _mediaType;
     @public __weak AVCaptureOutput *_output;
@@ -268,11 +317,14 @@ SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
     BOOL _enabled;
     BOOL _mirrored;
     BOOL _autoMirror;
-    CGFloat _rotation;
-    AVCaptureVideoOrientation _orientation;
+    CGFloat _rotation;  // degrees; the single source of truth for orientation
     AVCaptureVideoStabilizationMode _stabilization;
 }
-- (NSArray<AVCaptureInputPort *> *)inputPorts { return @[]; }
+- (NSArray<AVCaptureInputPort *> *)inputPorts {
+    if (self.ports) return self.ports;
+    return self.portsProvider ? self.portsProvider() : @[];
+}
+- (AVCaptureVideoPreviewLayer *)layer { return _layer; }
 - (AVCaptureOutput *)output { return _output; }
 - (AVCaptureVideoPreviewLayer *)videoPreviewLayer { return _layer; }
 - (AVMediaType)mediaType { return _mediaType; }  // private; read by AVFoundation internals
@@ -283,11 +335,32 @@ SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device) {
 - (NSArray *)audioChannels { return @[]; }
 
 - (BOOL)isVideoOrientationSupported { return YES; }
-- (AVCaptureVideoOrientation)videoOrientation { return _orientation; }
-- (void)setVideoOrientation:(AVCaptureVideoOrientation)o { _orientation = o; }
+// The deprecated videoOrientation is a view onto videoRotationAngle, as in
+// AVFoundation: landscapeRight is the sensor's native 0°.
+- (AVCaptureVideoOrientation)videoOrientation {
+    switch ((int)_rotation) {
+        case 90: return AVCaptureVideoOrientationPortrait;
+        case 180: return AVCaptureVideoOrientationLandscapeLeft;
+        case 270: return AVCaptureVideoOrientationPortraitUpsideDown;
+        default: return AVCaptureVideoOrientationLandscapeRight;
+    }
+}
+- (void)setVideoOrientation:(AVCaptureVideoOrientation)o {
+    switch (o) {
+        case AVCaptureVideoOrientationPortrait: _rotation = 90; break;
+        case AVCaptureVideoOrientationLandscapeLeft: _rotation = 180; break;
+        case AVCaptureVideoOrientationPortraitUpsideDown: _rotation = 270; break;
+        default: _rotation = 0; break;
+    }
+}
 - (BOOL)isVideoRotationAngleSupported:(CGFloat)a { return fmod(a, 90.0) == 0; }
 - (CGFloat)videoRotationAngle { return _rotation; }
-- (void)setVideoRotationAngle:(CGFloat)a { _rotation = a; }
+- (void)setVideoRotationAngle:(CGFloat)a {
+    if (fmod(a, 90.0) != 0) {
+        [NSException raise:NSInvalidArgumentException format:@"Unsupported videoRotationAngle %g", a];
+    }
+    _rotation = fmod(fmod(a, 360.0) + 360.0, 360.0);
+}
 
 - (BOOL)isVideoMirroringSupported { return YES; }
 - (BOOL)isVideoMirrored { return _mirrored; }
@@ -318,7 +391,6 @@ SSCConnection *SSCMakeConnection(AVMediaType mediaType, AVCaptureOutput *output,
     c->_output = output;
     c->_layer = layer;
     c->_enabled = YES;
-    c->_orientation = AVCaptureVideoOrientationPortrait;
     return c;
 }
 
@@ -374,11 +446,34 @@ void SSCUseNSObjectDealloc(Class cls) {
     class_replaceMethod(cls, sel_registerName("dealloc"), (IMP)SSCFakeDealloc, "v@:");
 }
 
+void SSCDiscardUninitialized(id obj) {
+    if (!obj) return;
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; lock = [NSLock new]; });
+    Class original = object_getClass(obj);
+    NSString *name = [NSString stringWithFormat:@"SSCDiscarded_%s", class_getName(original)];
+    [lock lock];
+    Class discarded = cache[name];
+    if (!discarded) {
+        discarded = objc_allocateClassPair(original, name.UTF8String, 0);  // adds no ivars
+        if (discarded) {
+            objc_registerClassPair(discarded);
+            SSCUseNSObjectDealloc(discarded);
+            cache[name] = discarded;
+        }
+    }
+    [lock unlock];
+    if (discarded) object_setClass(obj, discarded);
+}
+
 void SSCInstallFakeDealloc(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         for (Class cls in @[[SSCDevice class], [SSCDeviceFormat class], [SSCFrameRateRange class],
-                            [SSCDeviceInput class], [SSCConnection class], [SSCCodeObject class]]) {
+                            [SSCDeviceInput class], [SSCInputPort class], [SSCConnection class],
+                            [SSCCodeObject class]]) {
             SSCUseNSObjectDealloc(cls);
         }
     });

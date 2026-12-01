@@ -41,15 +41,23 @@ file changes.
 | `AVCaptureVideoDataOutput` | 30 fps sample buffers in the requested format: BGRA, 420f (the default) or 420v. Late frames are dropped when `alwaysDiscardsLateVideoFrames` is set |
 | `AVCaptureVideoPreviewLayer` | Shows the frame and honours `videoGravity`. Coordinate conversions and `transformedMetadataObject(for:)` work |
 | `AVCaptureMetadataOutput` | Generated codes are reported with their exact payload and position. Codes inside images are found with Vision, falling back to Core Image for QR. `rectOfInterest` is respected |
-| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame |
+| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame. Orientation is encoded as hardware does it: with a connection rotation set, pixels are in sensor orientation plus a matching EXIF tag, so the displayed photo is the configured frame |
 
-Frames are delivered **upright and unrotated, exactly as configured**.
-Connection rotation and mirroring requests are recorded and reported back, but
-they don't change the pixels. To test a portrait app, use a portrait frame
+Video frames and the preview are delivered **upright and unrotated, exactly
+as configured**. Connection rotation and mirroring requests are recorded and
+reported back, but they don't change video pixels. Photos follow the hardware
+encoding described above. To test a portrait app, use a portrait frame
 (`--width 1440 --height 1920`).
+
+Apps that wire sessions by hand (`addInputWithNoConnections`,
+`AVCaptureConnection(inputPorts:output:)`, `addConnection`) are supported too:
+camera inputs expose video and metadata-object ports.
 
 Not supported: audio, movie recording (`AVCaptureMovieFileOutput`),
 `UIImagePickerController` camera UI, depth, RAW, multi-cam.
+
+**Camera libraries:** expo-camera and react-native-vision-camera are tested.
+See [`Compat/README.md`](Compat/README.md) for results and known issues.
 
 ## Usage
 
@@ -138,7 +146,8 @@ make e2e-xcuitest UDID=<booted-simulator-udid>
 | `Sources/StaticSimCamCore` | Swift: config model, simctl, device store, env merging |
 | `Sources/static-sim-cam` | CLI (swift-argument-parser) |
 | `Injected/` | Simulator dylib: loader, frame store, AVFoundation hooks |
-| `Fixtures/FixtureApp` | Plain AVFoundation app used by e2e tests |
+| `Fixtures/FixtureApp` | Plain AVFoundation app (and UI tests) used by e2e tests |
+| `Compat/` | Third-party camera library apps and their runner |
 | `Scripts/` | Privacy check, e2e smoke test |
 
 ## License

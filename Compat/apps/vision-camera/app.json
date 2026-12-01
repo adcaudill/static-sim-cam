@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "SSC VisionCamera",
+    "slug": "ssc-compat-vision-camera",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "ios": {
+      "bundleIdentifier": "dev.staticsimcam.compat.visioncamera",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Compatibility test for static-sim-cam."
+      }
+    }
+  }
+}

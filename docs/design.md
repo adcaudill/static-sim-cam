@@ -152,7 +152,7 @@ Two workflows, both kept off the macOS runners unless they're needed:
 | Workflow | Runs when | Jobs |
 |---|---|---|
 | `ci.yml` | pushes to `main` and PRs touching `Sources`, `Tests`, `Injected`, `Fixtures`, `Scripts`, `Makefile`, `Package.*` or the workflow; manual | `build-test` (unit tests, fat build, privacy, doctor) and `e2e` (smoke + XCUITest), in parallel |
-| `compat.yml` | nightly if relevant files changed on `main` in the last 25 hours; PRs touching `Compat/` or the workflow; manual | one job per compat app |
+| `compat.yml` | nightly if relevant files changed on `main` in the last 25 hours; PRs touching `Compat/` (except Markdown) or the workflow; manual | one job per compat app |
 
 GitHub evaluates `pull_request` path filters against the *whole PR diff*, so
 on their own they re-run everything on every push to a PR that once touched a

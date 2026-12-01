@@ -15,6 +15,7 @@ on:
   pull_request:
     paths:
       - "Compat/**"
+      - "!Compat/**/*.md"  # docs can't change results
       - ".github/workflows/compat.yml"
   workflow_dispatch:
 
@@ -40,8 +41,8 @@ jobs:
           AFTER: ${{ github.event.after }}
         run: >-
           Scripts/ci-should-run.sh
-          "Compat .github/workflows/compat.yml"
-          "Sources Injected Compat Makefile Package.swift Package.resolved .github/workflows/compat.yml"
+          "Compat :(exclude,glob)Compat/**/*.md .github/workflows/compat.yml"
+          "Sources Injected Compat :(exclude,glob)Compat/**/*.md Makefile Package.swift Package.resolved .github/workflows/compat.yml"
           >> "$GITHUB_OUTPUT"
 
   compat:

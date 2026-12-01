@@ -5,7 +5,9 @@ name: Compat
 # unless the compat apps themselves change:
 #   - nightly, but only if something that can affect the results changed on
 #     main in the last 24 hours (library versions are pinned by lockfiles)
-#   - on PRs that touch Compat/ or this workflow
+#   - on PRs that touch Compat/ or this workflow. GitHub evaluates PR path
+#     filters against the whole PR diff, so on later pushes to such a PR the
+#     `changes` job also checks that *that push* touched them
 #   - manually (workflow_dispatch), always
 on:
   schedule:
@@ -30,9 +32,29 @@ jobs:
         with:
           fetch-depth: 100
       - id: check
-        name: Anything relevant changed in the last 24 hours?
+        name: Anything relevant changed?
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ]; then
+          if [ "$EVENT" = "pull_request" ] && [ "$ACTION" = "synchronize" ]; then
+            # A push to an open PR: run only if this push touched the compat
+            # files. If the previous head is unknown (force-push), run.
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git cat-file -e "$AFTER^{commit}" 2>/dev/null; then
+              changed="$(git diff --name-only "$BEFORE" "$AFTER" -- Compat .github/workflows/compat.yml)"
+              if [ -z "$changed" ]; then
+                echo "this push does not touch Compat/; skipping"
+                echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              echo "changed in this push:"; echo "$changed"
+            else
+              echo "previous head $BEFORE not available (force-push?); running"
+            fi
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           changed="$(git log --since='25 hours ago' --format=%h -- \

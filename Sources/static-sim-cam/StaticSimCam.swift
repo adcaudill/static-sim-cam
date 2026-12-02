@@ -4,7 +4,7 @@ import StaticSimCamCore
 
 @main
 struct StaticSimCam: ParsableCommand {
-    static let version = "0.1.0-dev"
+    static let version = staticSimCamVersion
 
     static let configuration = CommandConfiguration(
         commandName: "static-sim-cam",

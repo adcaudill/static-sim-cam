@@ -1,0 +1,43 @@
+# Version updates. Security updates are enabled in the repository settings
+# and arrive as they're published, independent of these schedules.
+version: 2
+updates:
+  # Workflow actions, including the commit-pinned ones in release.yml
+  # (Dependabot updates the SHA and its version comment together).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Deps"
+
+  # swift-argument-parser
+  - package-ecosystem: swift
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Deps"
+
+  # The compat apps pin the library versions they test. Minor and patch
+  # updates arrive as one grouped PR per app (and run the Compat workflow).
+  # Major updates (a new Expo SDK, a new VisionCamera major) are upgrades to
+  # do deliberately, with `npx expo install --fix`, so they're ignored here.
+  - package-ecosystem: npm
+    directories:
+      - /Compat/apps/expo-camera
+      - /Compat/apps/vision-camera
+    schedule:
+      interval: monthly
+    groups:
+      compat:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "Deps(compat)"

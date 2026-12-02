@@ -68,12 +68,14 @@ file changes.
 
 | AVFoundation API | Behaviour |
 |---|---|
-| `AVCaptureDevice` discovery | Back and front wide-angle cameras ("Static Sim Cam (Back/Front)"), via `default(for:)`, `default(_:for:position:)`, `DiscoverySession` and `deviceWithUniqueID:` |
+| `AVCaptureDevice` discovery | Back and front wide-angle cameras ("Static Sim Cam (Back/Front)"), via `default(for:)`, `default(_:for:position:)`, `DiscoverySession` and `deviceWithUniqueID:`. With `set --lenses`, also ultra wide and telephoto cameras and the matching virtual device (triple, dual wide or dual) with `constituentDevices` and switch-over zoom factors |
+| `AVCaptureDevice` zoom | `videoZoomFactor` is stored, clamped to the device's range and read back (KVO too); `rampToVideoZoomFactor(_:withRate:)` ramps it. On a virtual device the zoom picks the lens photos come from. Frames aren't cropped |
+| `AVCaptureDevice.RotationCoordinator` | Follows the simulator: capture angle from the device orientation (portrait 90°), preview angle from the preview layer's interface orientation (0° without a layer in a window). KVO updates when the simulator rotates |
 | `AVCaptureSession` | Virtual: inputs and outputs are tracked, `isRunning`, KVO and start/stop notifications behave normally, and the native capture graph is never built |
 | `AVCaptureVideoDataOutput` | 30 fps sample buffers in the requested format: BGRA, 420f (the default) or 420v. Late frames are dropped when `alwaysDiscardsLateVideoFrames` is set |
 | `AVCaptureVideoPreviewLayer` | Shows the frame and honours `videoGravity`. Coordinate conversions and `transformedMetadataObject(for:)` work |
 | `AVCaptureMetadataOutput` | Generated codes are reported with their exact payload and position. Codes inside images are found with Vision, falling back to Core Image for QR. `rectOfInterest` is respected |
-| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame. Orientation is encoded as hardware does it: with a connection rotation set, pixels are in sensor orientation plus a matching EXIF tag, so the displayed photo is the configured frame |
+| `AVCapturePhotoOutput` | Full delegate sequence, ending in a JPEG of the current frame. Orientation is encoded as hardware does it: with a connection rotation set, pixels are in sensor orientation plus a matching EXIF tag, so the displayed photo is the configured frame. Metadata is minimal by default; `set --photo-metadata iphone` adds what an iPhone writes (capture time and offset, camera and lens, exposure, an Apple MakerNote; `iphone-location` adds GPS), and `--photo-metadata-file` merges exact values over it |
 
 Video frames and the preview are delivered **upright and unrotated, exactly
 as configured**. Connection rotation and mirroring requests are recorded and
@@ -100,9 +102,12 @@ static-sim-cam set solid:#FF8800
 static-sim-cam set image:./receipt.jpg --fit fill
 static-sim-cam set qr:"https://example.com"     # also code128: pdf417: aztec:
 static-sim-cam set image:./selfie.png --position front
+static-sim-cam set --lenses ultrawide,wide,tele         # adds a triple camera (wide = single camera again)
+static-sim-cam set --photo-metadata iphone              # realistic EXIF; minimal | iphone | iphone-location
 
 static-sim-cam render qr:hello -o preview.png   # exactly what the app will see
 static-sim-cam launch com.example.app --grant-camera   # inject into one launch
+static-sim-cam launch com.example.app --env KEY=VALUE -- -someFlag value   # plus env and app arguments
 static-sim-cam arm      # inject into apps launched normally on the simulator (not XCUITest)
 static-sim-cam disarm
 static-sim-cam env      # the variables, for launchers this tool doesn't drive

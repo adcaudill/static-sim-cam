@@ -21,6 +21,7 @@
 #import "SSCSwizzle.h"
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
+#import <UIKit/UIKit.h>
 
 static CMVideoDimensions SSCPhotoDimensions(void) {
     SSCFrameStore *store = [SSCFrameStore shared];
@@ -118,6 +119,7 @@ static const CMVideoDimensions kNoDimensions = {0, 0};
     @public CMTime _timestamp;
     @public SSCResolvedPhotoSettings *_resolved;
     @public NSDictionary *_metadata;
+    @public AVCaptureDeviceType _sourceDeviceType;
 }
 - (CMTime)timestamp { return _timestamp; }
 - (BOOL)isRawPhoto { return NO; }
@@ -131,7 +133,7 @@ static const CMVideoDimensions kNoDimensions = {0, 0};
 - (CGImageRef)previewCGImageRepresentation { return (__bridge CGImageRef)_image; }
 - (AVCaptureResolvedPhotoSettings *)resolvedSettings { return _resolved; }
 - (NSInteger)photoCount { return 1; }
-- (AVCaptureDeviceType)sourceDeviceType { return AVCaptureDeviceTypeBuiltInWideAngleCamera; }
+- (AVCaptureDeviceType)sourceDeviceType { return _sourceDeviceType ?: AVCaptureDeviceTypeBuiltInWideAngleCamera; }
 - (AVDepthData *)depthData { return nil; }
 - (AVPortraitEffectsMatte *)portraitEffectsMatte { return nil; }
 - (AVCameraCalibrationData *)cameraCalibrationData { return nil; }
@@ -142,8 +144,125 @@ static const CMVideoDimensions kNoDimensions = {0, 0};
 - (NSString *)description { return [NSString stringWithFormat:@"<SSCPhoto %@>", _resolved]; }
 @end
 
-static NSDictionary *SSCPhotoMetadata(CMVideoDimensions d, int exifOrientation) {
-    return @{
+#pragma mark - Metadata
+
+/// Recursively merges `overrides` into `base` (dictionaries merge, anything else replaces).
+static NSDictionary *SSCMergedProperties(NSDictionary *base, NSDictionary *overrides) {
+    NSMutableDictionary *merged = [base mutableCopy];
+    [overrides enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+        if ([value isKindOfClass:[NSDictionary class]] && [merged[key] isKindOfClass:[NSDictionary class]]) {
+            merged[key] = SSCMergedProperties(merged[key], value);
+        } else {
+            merged[key] = value;
+        }
+    }];
+    return merged;
+}
+
+/// What an iPhone writes: capture time, camera and lens, exposure, an Apple
+/// MakerNote and (with location) GPS. Values are representative, not measured.
+static NSDictionary *SSCIPhoneMetadata(SSCDevice *device, int exifOrientation, BOOL location) {
+    NSDate *now = [NSDate date];
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    f.dateFormat = @"yyyy:MM:dd HH:mm:ss";
+    NSString *timestamp = [f stringFromDate:now];
+    f.dateFormat = @"xxx";
+    NSString *offset = [f stringFromDate:now];
+    NSString *subsec = [NSString stringWithFormat:@"%03d",
+                                 (int)(fmod(now.timeIntervalSince1970, 1.0) * 1000)];
+
+    NSString *model = NSProcessInfo.processInfo.environment[@"SIMULATOR_DEVICE_NAME"] ?: @"iPhone";
+    NSString *software = [UIDevice currentDevice].systemVersion;
+    NSString *lens = device.activeLens;
+    SSCOptics optics = SSCOpticsForLens(lens);
+    double aperture = round(optics.aperture * 100) / 100, focal = round(optics.focalLength * 1000) / 1000;
+    int focal35 = optics.focal35mm;
+    NSDictionary *cameraNames = @{@"triple": @"back triple camera", @"dualWide": @"back dual wide camera",
+                                  @"dual": @"back dual camera"};
+    NSString *camera = [lens isEqualToString:@"front"] ? @"front camera"
+        : (cameraNames[device.lens] ?: @"back camera");
+    NSString *lensModel = [NSString stringWithFormat:@"%@ %@ %gmm f/%g", model, camera, focal, aperture];
+
+    NSMutableDictionary *metadata = [@{
+        (id)kCGImagePropertyTIFFDictionary: @{
+            (id)kCGImagePropertyTIFFMake: @"Apple",
+            (id)kCGImagePropertyTIFFModel: model,
+            (id)kCGImagePropertyTIFFSoftware: software,
+            (id)kCGImagePropertyTIFFHostComputer: model,
+            (id)kCGImagePropertyTIFFDateTime: timestamp,
+            (id)kCGImagePropertyTIFFOrientation: @(exifOrientation),
+            (id)kCGImagePropertyTIFFXResolution: @72,
+            (id)kCGImagePropertyTIFFYResolution: @72,
+            (id)kCGImagePropertyTIFFResolutionUnit: @2,
+        },
+        (id)kCGImagePropertyExifDictionary: @{
+            (id)kCGImagePropertyExifDateTimeOriginal: timestamp,
+            (id)kCGImagePropertyExifDateTimeDigitized: timestamp,
+            (id)kCGImagePropertyExifOffsetTime: offset,
+            (id)kCGImagePropertyExifOffsetTimeOriginal: offset,
+            (id)kCGImagePropertyExifOffsetTimeDigitized: offset,
+            (id)kCGImagePropertyExifSubsecTimeOriginal: subsec,
+            (id)kCGImagePropertyExifSubsecTimeDigitized: subsec,
+            (id)kCGImagePropertyExifExposureTime: @(1.0 / 60),
+            (id)kCGImagePropertyExifShutterSpeedValue: @(log2(60.0)),
+            (id)kCGImagePropertyExifFNumber: @(aperture),
+            (id)kCGImagePropertyExifApertureValue: @(2 * log2(aperture)),
+            (id)kCGImagePropertyExifExposureProgram: @2,
+            (id)kCGImagePropertyExifISOSpeedRatings: @[@100],
+            (id)kCGImagePropertyExifBrightnessValue: @4.5,
+            (id)kCGImagePropertyExifExposureBiasValue: @0,
+            (id)kCGImagePropertyExifMeteringMode: @5,
+            (id)kCGImagePropertyExifFlash: @16,  // off, did not fire
+            (id)kCGImagePropertyExifFocalLength: @(focal),
+            (id)kCGImagePropertyExifFocalLenIn35mmFilm: @(focal35),
+            (id)kCGImagePropertyExifColorSpace: @1,
+            (id)kCGImagePropertyExifSensingMethod: @2,
+            (id)kCGImagePropertyExifSceneType: @1,
+            (id)kCGImagePropertyExifExposureMode: @0,
+            (id)kCGImagePropertyExifWhiteBalance: @0,
+            (id)kCGImagePropertyExifLensMake: @"Apple",
+            (id)kCGImagePropertyExifLensModel: lensModel,
+        },
+        // A small Apple MakerNote: version, acceleration vector, content identifier.
+        (id)kCGImagePropertyMakerAppleDictionary: @{
+            @"1": @14,
+            @"8": @[@0.0, @-0.98, @-0.12],
+            @"17": NSUUID.UUID.UUIDString,
+        },
+    } mutableCopy];
+
+    if (location) {
+        NSDateFormatter *utc = [NSDateFormatter new];
+        utc.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        utc.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+        utc.dateFormat = @"yyyy:MM:dd";
+        NSString *date = [utc stringFromDate:now];
+        utc.dateFormat = @"HH:mm:ss.SS";
+        metadata[(id)kCGImagePropertyGPSDictionary] = @{
+            // Apple Park; fixed so tests can assert on it.
+            (id)kCGImagePropertyGPSLatitude: @37.3349,
+            (id)kCGImagePropertyGPSLatitudeRef: @"N",
+            (id)kCGImagePropertyGPSLongitude: @122.0090,
+            (id)kCGImagePropertyGPSLongitudeRef: @"W",
+            (id)kCGImagePropertyGPSAltitude: @30,
+            (id)kCGImagePropertyGPSAltitudeRef: @0,
+            (id)kCGImagePropertyGPSHPositioningError: @5,
+            (id)kCGImagePropertyGPSSpeed: @0,
+            (id)kCGImagePropertyGPSSpeedRef: @"K",
+            (id)kCGImagePropertyGPSImgDirection: @0,
+            (id)kCGImagePropertyGPSImgDirectionRef: @"T",
+            (id)kCGImagePropertyGPSDateStamp: date,
+            (id)kCGImagePropertyGPSTimeStamp: [utc stringFromDate:now],
+        };
+    }
+    return metadata;
+}
+
+/// The photo's metadata for the configured profile, with any overrides merged in.
+static NSDictionary *SSCPhotoMetadata(CMVideoDimensions d, int exifOrientation, SSCDevice *device) {
+    SSCConfig *config = [SSCFrameStore shared].config;
+    NSDictionary *base = @{
         (id)kCGImagePropertyOrientation: @(exifOrientation),
         (id)kCGImagePropertyPixelWidth: @(d.width),
         (id)kCGImagePropertyPixelHeight: @(d.height),
@@ -156,6 +275,13 @@ static NSDictionary *SSCPhotoMetadata(CMVideoDimensions d, int exifOrientation) 
             (id)kCGImagePropertyExifPixelYDimension: @(d.height),
         },
     };
+    NSString *profile = config.photoMetadataProfile;
+    if ([profile hasPrefix:@"iphone"]) {
+        base = SSCMergedProperties(base, SSCIPhoneMetadata(device, exifOrientation,
+                                                           [profile isEqualToString:@"iphone-location"]));
+    }
+    if (config.photoMetadataProperties) base = SSCMergedProperties(base, config.photoMetadataProperties);
+    return base;
 }
 
 static NSData *SSCJPEGData(CGImageRef image, NSDictionary *metadata) {
@@ -230,7 +356,9 @@ static void ssc_capturePhoto(AVCapturePhotoOutput *self, SEL _cmd, AVCapturePhot
             photo->_image = (__bridge_transfer id)image;
             photo->_timestamp = CMClockGetTime(CMClockGetHostTimeClock());
             photo->_resolved = resolved;
-            photo->_metadata = SSCPhotoMetadata(dims, SSCExifOrientation(rotation));
+            photo->_metadata = SSCPhotoMetadata(dims, SSCExifOrientation(rotation), device);
+            photo->_sourceDeviceType = [device.activeLens isEqualToString:@"front"]
+                ? AVCaptureDeviceTypeBuiltInWideAngleCamera : SSCDeviceForLens(device.activeLens).deviceType;
             photo->_jpeg = image ? SSCJPEGData(image, photo->_metadata) : nil;
             NSError *error = photo->_jpeg ? nil
                 : [NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorUnknown

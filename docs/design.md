@@ -170,6 +170,13 @@ slows builds about 6x.
 ### Not yet covered
 
 - `UIImagePickerController` camera UI.
+- Zoom applied to pixels (a centre crop). The factor is stored and read
+  back, and selects a virtual device's lens, but frames are unchanged.
+- An HDR gain map in iPhone-profile photos. The MakerNote is a small
+  representative subset.
+- Rotating the simulator in e2e tests: there is no `simctl` command for it,
+  so the RotationCoordinator's landscape angles are covered only by the
+  mapping, not by a test.
 - Applying connection rotation/mirroring to pixels. This is deliberately
   off: frames arrive as configured.
 - `AVCaptureMultiCamSession`, depth, RAW, Live Photos, movie recording and

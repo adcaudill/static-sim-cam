@@ -7,6 +7,21 @@ compatible.
 
 ## Unreleased
 
+- `launch` passes arguments after `--` to the app, and `--env KEY=VALUE`
+  (repeatable) adds environment variables. A `DYLD_INSERT_LIBRARIES` given
+  this way is merged with the camera's (#13).
+- `AVCaptureDevice.RotationCoordinator` works with the fake cameras: angles
+  follow the simulator's device and interface orientation, with KVO (#10).
+- Zoom: `videoZoomFactor` is stored, clamped and read back, and
+  `rampToVideoZoomFactor(_:withRate:)` ramps it (#11).
+- `set --lenses ultrawide,wide,tele` adds ultra wide and telephoto cameras and
+  the matching virtual device (triple, dual wide, dual), with constituent
+  devices and switch-over zoom factors (#11).
+- `set --photo-metadata iphone|iphone-location` writes realistic photo
+  metadata (capture time and offset, camera and lens, exposure, MakerNote,
+  optional GPS), and `--photo-metadata-file` merges exact values (#12).
+- `set` can be run without a source to change only settings.
+
 ## 0.1.0 - 2026-12-01
 
 First release.

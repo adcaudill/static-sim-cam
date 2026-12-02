@@ -324,10 +324,12 @@ static AVCaptureDevice *ssc_defaultDevice(id self, SEL _cmd, AVMediaType type) {
 
 static AVCaptureDevice *ssc_defaultDeviceTyped(id self, SEL _cmd, AVCaptureDeviceType deviceType,
                                                AVMediaType type, AVCaptureDevicePosition position) {
-    if (SSCIsVideo(type) && [deviceType isEqualToString:AVCaptureDeviceTypeBuiltInWideAngleCamera]) {
-        return SSCDeviceForPosition(position);
+    if (SSCIsVideo(type)) {
+        SSCDevice *device = SSCDeviceWithType(deviceType, position);
+        // Unspecified position prefers the back camera, as on hardware.
+        if (!device && position == AVCaptureDevicePositionUnspecified) device = SSCDeviceWithType(deviceType, AVCaptureDevicePositionBack);
+        if (device || [type isEqualToString:AVMediaTypeVideo]) return device;  // other types don't exist here
     }
-    if ([type isEqualToString:AVMediaTypeVideo]) return nil;  // only a wide-angle camera exists
     return ((id (*)(id, SEL, id, id, NSInteger))o_defaultDeviceTyped)(self, _cmd, deviceType, type, position);
 }
 
@@ -368,11 +370,14 @@ static NSArray *ssc_discoveryDevices(id self, SEL _cmd) {
     if (media.length && ![media isEqualToString:AVMediaTypeVideo]) {
         return ((id (*)(id, SEL))o_discoveryDevices)(self, _cmd);
     }
-    if (![params[@"types"] containsObject:AVCaptureDeviceTypeBuiltInWideAngleCamera]) return @[];
+    // Ordered by the requested device types, as AVFoundation documents.
     AVCaptureDevicePosition position = [params[@"position"] integerValue];
     NSMutableArray *result = [NSMutableArray array];
-    for (SSCDevice *d in SSCAllDevices()) {
-        if (position == AVCaptureDevicePositionUnspecified || d.position == position) [result addObject:d];
+    for (AVCaptureDeviceType type in params[@"types"]) {
+        for (SSCDevice *d in SSCAllDevices()) {
+            if (![d.deviceType isEqualToString:type]) continue;
+            if (position == AVCaptureDevicePositionUnspecified || d.position == position) [result addObject:d];
+        }
     }
     return result;
 }
@@ -914,6 +919,7 @@ void SSCInstallCaptureHooks(void) {
                            (IMP)ssc_layerPointForDevicePoint, NULL);
 
         SSCInstallPhotoHooks();
+        SSCInstallRotationHooks();
 
         [NSNotificationCenter.defaultCenter addObserverForName:SSCFrameStoreDidChangeNotification
                                                         object:nil

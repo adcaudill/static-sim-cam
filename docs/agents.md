@@ -59,11 +59,23 @@ static-sim-cam render -o /tmp/frame.png --device "$UDID"   # the device's curren
 - Images are copied into the state directory, so the original file can be
   deleted after `set`.
 
+## Camera settings
+
+`set` without a source changes only these (they apply to apps launched afterwards):
+
+| Option | Effect |
+|---|---|
+| `--lenses ultrawide,wide,tele` | Adds ultra wide and telephoto back cameras plus the virtual device for the set (`.builtInTripleCamera`, `.builtInDualWideCamera` or `.builtInDualCamera`), for lens-switching and zoom UI. `--lenses wide` restores the single camera |
+| `--photo-metadata iphone` | Photos carry iPhone-like EXIF: `DateTimeOriginal`/`OffsetTimeOriginal`, camera and lens model, exposure, an Apple MakerNote. `iphone-location` adds a fixed GPS block (37.3349 N, 122.0090 W); `minimal` (default) has none of this |
+| `--photo-metadata-file <json>` | Exact ImageIO properties merged over the profile, e.g. `{"{Exif}": {"DateTimeOriginal": "2026:01:02 03:04:05"}}`, for tests that assert values |
+
+Zoom (`videoZoomFactor`) is stored and read back, but frames aren't cropped.
+
 ## Which injection to use
 
 | The app is launched by | Do this |
 |---|---|
-| You, via `simctl launch` | `static-sim-cam launch <bundle-id> --grant-camera --device <udid>` |
+| You, via `simctl launch` | `static-sim-cam launch <bundle-id> --grant-camera --device <udid>`. Add `--env KEY=VALUE` (repeatable) for the app's environment and `-- <args>` for its launch arguments |
 | Something else using `simctl launch`, or a tap on the home screen | `static-sim-cam arm --device <udid>` first. It lasts until the simulator shuts down; `disarm` undoes it |
 | XCUITest (`XCUIApplication.launch()`) | `env --xctest` plus the Swift helper ([README](../README.md#xcuitest)). `arm` does **not** reach these launches |
 | A launcher this tool doesn't know | `static-sim-cam env --device <udid>` prints the variables to set on the app's process |
@@ -134,4 +146,4 @@ use `reset --device <udid>` to return a simulator to the default grid.
 Still frames only: no video, no host camera, no audio, no movie recording,
 no `UIImagePickerController` camera UI, no depth/RAW/multi-cam. Video frames
 are delivered upright as configured; connection rotation only affects how
-photos are encoded.
+photos are encoded, and zoom doesn't crop frames.

@@ -47,6 +47,14 @@ typedef NS_ENUM(NSInteger, SSCSourceType) {
 @interface SSCConfig : NSObject
 @property (nonatomic, readonly) NSInteger width;
 @property (nonatomic, readonly) NSInteger height;
+/// Back-camera lenses: a subset of `ultrawide`, `wide`, `tele` that always
+/// includes `wide` (the default, `[wide]`, is a single wide-angle camera).
+/// More than one lens also exposes the matching virtual multi-lens device.
+@property (nonatomic, readonly, copy) NSArray<NSString *> *lenses;
+/// Photo metadata profile: `minimal` (default) or `iphone`, `iphone-location`.
+@property (nonatomic, readonly, copy) NSString *photoMetadataProfile;
+/// ImageIO properties merged over the profile (e.g. {"{Exif}": {...}}), if any.
+@property (nonatomic, readonly, copy, nullable) NSDictionary<NSString *, id> *photoMetadataProperties;
 
 + (nullable instancetype)configWithJSONData:(NSData *)data error:(NSError **)error;
 + (nullable instancetype)configWithContentsOfFile:(NSString *)path error:(NSError **)error;

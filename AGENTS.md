@@ -32,7 +32,7 @@ make build                 # CLI + fat dylib (build/bin, build/lib)
 make test                  # unit tests (swift test), no simulator needed
 make privacy               # the no-capture invariant
 make fixture               # fixture app + UI tests (needs xcodegen)
-make e2e UDID=<udid>       # 23 checks against a booted simulator
+make e2e UDID=<udid>       # ~40 checks against a booted simulator
 make e2e-xcuitest UDID=<udid>
 make compat UDID=<udid>    # expo-camera + VisionCamera apps (slow; needs Node, CocoaPods)
 NOTARIZE=0 Scripts/release.sh 0.0.0-test   # signed release build (needs a Developer ID)

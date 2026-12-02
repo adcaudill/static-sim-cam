@@ -82,6 +82,9 @@ static NSString *SSCString(NSDictionary *d, NSString *key) {
 @interface SSCConfig ()
 @property (nonatomic, readwrite) NSInteger width;
 @property (nonatomic, readwrite) NSInteger height;
+@property (nonatomic, readwrite, copy) NSArray<NSString *> *lenses;
+@property (nonatomic, readwrite, copy) NSString *photoMetadataProfile;
+@property (nonatomic, readwrite, copy, nullable) NSDictionary<NSString *, id> *photoMetadataProperties;
 @property (nonatomic, copy) NSDictionary<NSString *, SSCSource *> *sources;
 @end
 
@@ -92,6 +95,8 @@ static NSString *SSCString(NSDictionary *d, NSString *key) {
     c.width = kDefaultWidth;
     c.height = kDefaultHeight;
     c.sources = @{};
+    c.lenses = @[@"wide"];
+    c.photoMetadataProfile = @"minimal";
     return c;
 }
 
@@ -137,6 +142,36 @@ static NSString *SSCString(NSDictionary *d, NSString *key) {
         sources[position] = s;
     }
     c.sources = sources;
+
+    id lenses = d[@"lenses"];
+    if (lenses) {
+        NSArray *known = @[@"ultrawide", @"wide", @"tele"];
+        NSMutableArray *ordered = [NSMutableArray array];
+        BOOL valid = [lenses isKindOfClass:[NSArray class]];
+        for (id lens in valid ? lenses : @[]) {
+            if (![lens isKindOfClass:[NSString class]] || ![known containsObject:lens]) valid = NO;
+        }
+        for (NSString *lens in known) if (valid && [lenses containsObject:lens]) [ordered addObject:lens];
+        if (!valid || ![ordered containsObject:@"wide"]) {
+            if (error) *error = SSCError(@"lenses must be a list of ultrawide|wide|tele that includes wide");
+            return nil;
+        }
+        c.lenses = ordered;  // canonical order: widest first
+    }
+
+    id metadata = d[@"photoMetadata"];
+    if (metadata) {
+        NSString *profile = [metadata isKindOfClass:[NSDictionary class]] ? SSCString(metadata, @"profile") : nil;
+        id properties = [metadata isKindOfClass:[NSDictionary class]] ? metadata[@"properties"] : nil;
+        if (![@[@"minimal", @"iphone", @"iphone-location"] containsObject:profile ?: @""]
+            || (properties && ![properties isKindOfClass:[NSDictionary class]])) {
+            if (error) *error = SSCError(@"photoMetadata needs a profile of minimal|iphone|iphone-location and "
+                                         @"optional object 'properties'");
+            return nil;
+        }
+        c.photoMetadataProfile = profile;
+        c.photoMetadataProperties = properties;
+    }
     return c;
 }
 

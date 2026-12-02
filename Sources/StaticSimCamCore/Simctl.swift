@@ -72,12 +72,13 @@ public struct Simctl: Sendable {
     }
 
     /// Launches with injection scoped to this one process via SIMCTL_CHILD_*.
+    /// `arguments` are passed to the app (after the bundle ID).
     /// Returns simctl's output (`<bundle-id>: <pid>`).
     public func launch(bundleID: String, udid: String, environment: [String: String],
-                       terminateRunning: Bool) throws -> String {
+                       arguments: [String] = [], terminateRunning: Bool) throws -> String {
         var args = ["launch"]
         if terminateRunning { args.append("--terminate-running-process") }
-        args += [udid, bundleID]
+        args += [udid, bundleID] + arguments
         let childEnv = Dictionary(uniqueKeysWithValues: environment.map { ("SIMCTL_CHILD_" + $0.key, $0.value) })
         return try run(args, environment: childEnv).trimmingCharacters(in: .whitespacesAndNewlines)
     }

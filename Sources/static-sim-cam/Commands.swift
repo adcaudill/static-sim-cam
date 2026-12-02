@@ -7,10 +7,15 @@ import StaticSimCamCore
 struct SetCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "set",
-        abstract: "Set the camera source for a simulator. Running injected apps pick it up live.")
+        abstract: "Set the camera source for a simulator. Running injected apps pick it up live.",
+        discussion: """
+        The source can be omitted to change only other settings, e.g.
+          static-sim-cam set --lenses ultrawide,wide,tele
+          static-sim-cam set --photo-metadata iphone
+        """)
 
     @Argument(help: "Source spec, e.g. pattern:grid, solid:#FF0000, image:./photo.png, qr:hello")
-    var source: String
+    var source: String?
 
     @Option(help: "Camera position: back or front. Front falls back to back when unset.")
     var position: CameraPosition = .back
@@ -21,24 +26,71 @@ struct SetCommand: ParsableCommand {
     @Option(help: "Frame width in pixels.") var width: Int?
     @Option(help: "Frame height in pixels.") var height: Int?
 
+    @Option(help: ArgumentHelp(
+        "Back-camera lenses, e.g. ultrawide,wide,tele. More than one also adds the matching virtual device (triple, dual wide, dual). 'wide' restores the single camera.",
+        valueName: "lenses"))
+    var lenses: String?
+
+    @Option(help: ArgumentHelp(
+        "Photo metadata: minimal (default), iphone (capture time, lens and exposure EXIF, MakerNote) or iphone-location (iphone plus a fixed GPS block).",
+        valueName: "profile"))
+    var photoMetadata: String?
+
+    @Option(help: ArgumentHelp(
+        "JSON file of ImageIO properties merged over the photo metadata profile, e.g. {\"{Exif}\": {\"LensModel\": \"x\"}}.",
+        valueName: "path"))
+    var photoMetadataFile: String?
+
     @OptionGroup var common: CommonOptions
 
     func run() throws {
+        if source == nil, width == nil, height == nil, lenses == nil, photoMetadata == nil, photoMetadataFile == nil {
+            throw StaticSimCamError.invalidArgument("give a source spec, or at least one setting to change")
+        }
         let device = try Simctl().resolve(common.device)
         let store = DeviceStore()
-        var parsed = try Source.parse(spec: source, fit: fit)
-        if parsed.type == "image", let path = parsed.path {
-            parsed.path = try store.importImage(at: path, udid: device.udid)
-        }
         var config = try store.load(udid: device.udid) ?? CameraConfig()
+        if let source {
+            var parsed = try Source.parse(spec: source, fit: fit)
+            if parsed.type == "image", let path = parsed.path {
+                parsed.path = try store.importImage(at: path, udid: device.udid)
+            }
+            config.sources[position.rawValue] = parsed
+        }
         if let width { config.width = width }
         if let height { config.height = height }
-        config.sources[position.rawValue] = parsed
+        if let lenses {
+            let parsed = try Lens.parse(lenses)
+            config.lenses = parsed == ["wide"] ? nil : parsed
+        }
+        if photoMetadata != nil || photoMetadataFile != nil {
+            // A new profile alone replaces earlier overrides; a file alone keeps the profile.
+            let profile = photoMetadata ?? config.photoMetadata?.profile ?? "minimal"
+            guard PhotoMetadata.profiles.contains(profile) else {
+                throw StaticSimCamError.invalidArgument(
+                    "unknown photo metadata profile '\(profile)' (expected \(PhotoMetadata.profiles.joined(separator: "|")))")
+            }
+            var properties = photoMetadata == nil ? config.photoMetadata?.properties : nil
+            if let photoMetadataFile {
+                let url = URL(fileURLWithPath: photoMetadataFile)
+                let data: Data
+                do { data = try Data(contentsOf: url) } catch {
+                    throw StaticSimCamError.io("cannot read \(photoMetadataFile): \(error.localizedDescription)")
+                }
+                guard case .object? = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+                    throw StaticSimCamError.invalidArgument("\(photoMetadataFile) must contain a JSON object")
+                }
+                properties = try JSONDecoder().decode(JSONValue.self, from: data)
+            }
+            config.photoMetadata = profile == "minimal" && properties == nil
+                ? nil : PhotoMetadata(profile: profile, properties: properties)
+        }
         try store.save(config, udid: device.udid)
 
         struct Result: Encodable { let udid: String; let position: String; let config: CameraConfig }
+        let what = source.map { "\(position.rawValue) camera ← \($0)" } ?? "settings updated"
         Output.emit(Result(udid: device.udid, position: position.rawValue, config: config),
-                    human: "\(device.name) (\(device.udid)) \(position.rawValue) camera ← \(source)")
+                    human: "\(device.name) (\(device.udid)) \(what)")
     }
 }
 
@@ -99,7 +151,11 @@ struct RenderCommand: ParsableCommand {
 struct LaunchCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launch",
-        abstract: "Launch an app with the virtual camera injected into that process only.")
+        abstract: "Launch an app with the virtual camera injected into that process only.",
+        discussion: """
+        Arguments after `--` are passed to the app, e.g.
+          static-sim-cam launch com.example.app --grant-camera -- -someDebugFlag value
+        """)
 
     @Argument(help: "Bundle identifier of the installed app.")
     var bundleID: String
@@ -110,18 +166,27 @@ struct LaunchCommand: ParsableCommand {
     @Flag(inversion: .prefixedNo, help: "Terminate an already-running instance first.")
     var terminateRunning = true
 
+    @Option(name: .customLong("env"), help: ArgumentHelp(
+        "Extra environment variable for the app (repeatable). A DYLD_INSERT_LIBRARIES value is merged with ours.",
+        valueName: "KEY=VALUE"))
+    var environment: [String] = []
+
     @OptionGroup var common: CommonOptions
+
+    @Argument(parsing: .postTerminator, help: "Arguments passed to the app (after `--`).")
+    var appArguments: [String] = []
 
     func run() throws {
         let simctl = Simctl()
         let device = try simctl.resolve(common.device)
         let dylib = try DylibLocator.locate()
+        let env = try InjectionEnvironment.launchVariables(
+            dylib: dylib, config: DeviceStore().paths.configFile(device.udid), extra: environment)
         if grantCamera {
             try simctl.grantCamera(bundleID: bundleID, udid: device.udid)
         }
-        let env = InjectionEnvironment.variables(dylib: dylib, config: DeviceStore().paths.configFile(device.udid))
         let output = try simctl.launch(bundleID: bundleID, udid: device.udid, environment: env,
-                                       terminateRunning: terminateRunning)
+                                       arguments: appArguments, terminateRunning: terminateRunning)
         let pid = output.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         struct Result: Encodable { let udid: String; let bundleID: String; let pid: Int?; let dylib: String }
         Output.emit(Result(udid: device.udid, bundleID: bundleID, pid: pid, dylib: dylib.path),

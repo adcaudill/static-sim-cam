@@ -18,6 +18,10 @@
 #   NOTARIZE=0         sign but skip notarization (local dry runs)
 set -euo pipefail
 
+# stdout carries only the tarball path (CI captures it). Everything else,
+# including build tools that log to stdout, goes to stderr.
+exec 3>&1 1>&2
+
 VERSION="${1:?usage: $0 <version>}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
     || { echo "error: '$VERSION' is not a semantic version (no leading v)" >&2; exit 64; }
@@ -111,5 +115,5 @@ fi
 echo "==> Packaging" >&2
 COPYFILE_DISABLE=1 tar -C "$DIST" -czf "$TARBALL" "$NAME"
 (cd "$DIST" && shasum -a 256 "$(basename "$TARBALL")" > "$(basename "$TARBALL").sha256")
-cat "$TARBALL.sha256" >&2
-echo "$TARBALL"
+cat "$TARBALL.sha256"
+echo "$TARBALL" >&3

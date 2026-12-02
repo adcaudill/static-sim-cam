@@ -147,3 +147,22 @@ import Testing
         #expect(throws: (any Error).self) { try render("image:/nonexistent/file.png") }
     }
 }
+
+@Suite struct DylibLocatorTests {
+    @Test func installedLayoutIsRelativeToTheBinary() {
+        let exe = URL(fileURLWithPath: "/opt/homebrew/Cellar/static-sim-cam/1.0/bin/static-sim-cam")
+        let c = DylibLocator.candidates(environment: [:], executable: exe)
+        #expect(c.first?.path == "/opt/homebrew/Cellar/static-sim-cam/1.0/lib/static-sim-cam/libStaticSimCam.dylib")
+    }
+
+    @Test func overrideComesFirst() {
+        let c = DylibLocator.candidates(environment: ["STATIC_SIM_CAM_DYLIB": "/x/lib.dylib"],
+                                        executable: URL(fileURLWithPath: "/a/bin/tool"))
+        #expect(c.first?.path == "/x/lib.dylib")
+    }
+
+    // argv[0] is a bare name when run from PATH; the locator must not use it.
+    @Test func currentExecutableIsAbsolute() {
+        #expect(DylibLocator.currentExecutable().path.hasPrefix("/"))
+    }
+}

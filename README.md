@@ -13,6 +13,30 @@ touches a host camera, video, or screen, and CI checks that on every build
 > `make e2e`; see [What apps get](#what-apps-get) and
 > [`docs/design.md`](docs/design.md).
 
+## Install
+
+Requires macOS with Xcode 26+ and an iOS 17+ simulator runtime.
+
+From a [release](https://github.com/adcaudill/static-sim-cam/releases)
+(signed with the project's Developer ID and notarized):
+
+```sh
+V=0.1.0
+curl -fsSLO "https://github.com/adcaudill/static-sim-cam/releases/download/v$V/static-sim-cam-$V-macos.tar.gz"
+shasum -a 256 static-sim-cam-$V-macos.tar.gz   # compare with the .sha256 on the release page
+mkdir -p ~/.local/opt && tar -xzf static-sim-cam-$V-macos.tar.gz -C ~/.local/opt
+ln -sf ~/.local/opt/static-sim-cam-$V/bin/static-sim-cam /usr/local/bin/static-sim-cam
+static-sim-cam doctor
+```
+
+Keep `bin/` and `lib/` together: the CLI finds its simulator dylib at
+`../lib/static-sim-cam/` relative to the real binary, and a symlink to it is fine.
+
+From source: `make build && make install PREFIX=/usr/local`.
+
+**For agents and CI scripts:** [`docs/agents.md`](docs/agents.md) covers the
+command sequence, the JSON contract and troubleshooting.
+
 ## How it works
 
 ```
@@ -138,6 +162,8 @@ make e2e UDID=<booted-simulator-udid>
 make e2e-xcuitest UDID=<booted-simulator-udid>
 ```
 
+Releases are signed and notarized in CI; see [docs/releasing.md](docs/releasing.md).
+
 ## Layout
 
 | Path | What |
@@ -148,7 +174,13 @@ make e2e-xcuitest UDID=<booted-simulator-udid>
 | `Injected/` | Simulator dylib: loader, frame store, AVFoundation hooks |
 | `Fixtures/FixtureApp` | Plain AVFoundation app (and UI tests) used by e2e tests |
 | `Compat/` | Third-party camera library apps and their runner |
-| `Scripts/` | Privacy check, e2e smoke test |
+| `Scripts/` | Privacy check, e2e tests, CI helpers, release build |
+| `docs/` | Design notes, agent guide, release process |
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md).
+Security issues: [`SECURITY.md`](SECURITY.md).
 
 ## License
 

@@ -29,6 +29,11 @@ git push origin v0.1.0
 3. It creates a **draft** GitHub release with the tarball attached. A version
    with a suffix (`0.1.0-rc.1`) is marked as a pre-release. Review the draft,
    then publish it.
+4. Homebrew: [adcaudill/homebrew-tap](https://github.com/adcaudill/homebrew-tap)
+   checks for new releases daily (pre-releases excluded). It verifies the
+   tarball against the `.sha256`, installs and tests the formula, checks the
+   installed signatures, and opens a PR there to merge. To skip the wait, run
+   its *Update formulae* workflow manually.
 
 CI runs the same script on every relevant PR with ad-hoc signing and no
 notarization (`SIGN_IDENTITY=- NOTARIZE=0`), so a broken release script shows
@@ -68,6 +73,10 @@ NOTARIZE=0 Scripts/release.sh 0.1.0-rc.1      # sign only
 - Neither a bare executable nor a dylib can be stapled, so Gatekeeper fetches
   the notarization ticket online the first time the CLI runs. Homebrew
   installs aren't quarantined in the first place.
+- The formula uses `preserve_rpath`. Without it, Homebrew rewrites the dylib's
+  `@rpath` install name on install and re-signs it ad hoc, dropping the
+  Developer ID signature. With it, installed files are byte-identical to the
+  notarized ones.
 - The dylib runs only inside iOS Simulator processes, which don't enforce
   Developer ID or library validation. It's signed so its provenance can be
   checked (`codesign -dv`), and a signed copy passes the e2e suites.

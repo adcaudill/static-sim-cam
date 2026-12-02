@@ -17,8 +17,16 @@ touches a host camera, video, or screen, and CI checks that on every build
 
 Requires macOS with Xcode 26+ and an iOS 17+ simulator runtime.
 
-From a [release](https://github.com/adcaudill/static-sim-cam/releases)
-(signed with the project's Developer ID and notarized):
+With Homebrew:
+
+```sh
+brew install adcaudill/tap/static-sim-cam
+static-sim-cam doctor
+```
+
+Or from a [release](https://github.com/adcaudill/static-sim-cam/releases)
+tarball. Both install the same build, signed with the project's Developer ID
+and notarized:
 
 ```sh
 V=0.1.0

@@ -13,5 +13,7 @@ BOOL SSCSessionIsRunning(AVCaptureSession * _Nullable session);
 
 /// Installs AVCapturePhotoOutput hooks (SSCPhotoOutput.m).
 void SSCInstallPhotoHooks(void);
+/// Installs the AVCaptureDeviceRotationCoordinator hook (SSCRotation.m).
+void SSCInstallRotationHooks(void);
 
 NS_ASSUME_NONNULL_END

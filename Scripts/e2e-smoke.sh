@@ -70,6 +70,14 @@ launch() {  # launch [PIXEL_FORMAT] [CAPTURE_PHOTO] [POSITION] [WIRING] [PHOTO_R
     rm -f "$(status_file)"
 }
 
+# launch_env [KEY=VALUE ...] [-- app args]: launch through `launch --env` / `--`.
+launch_env() {
+    local args=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do args+=(--env "$1"); shift; done
+    "$BIN" launch "$BUNDLE" --device "$UDID" --grant-camera ${args[@]+"${args[@]}"} "$@" >/dev/null
+    rm -f "$(status_file)"
+}
+
 xcrun simctl install "$UDID" "$APP"
 
 # --- BGRA ------------------------------------------------------------------
@@ -81,6 +89,31 @@ wait_color "#3366CC" && [ "$(field pixelFormat)" = "BGRA" ] \
     && pass "BGRA frames carry the configured colour" || fail "BGRA frame colour"
 f1="$(field frames)"; sleep 1; f2="$(field frames)"
 [ "${f2:-0}" -gt "${f1:-0}" ] && pass "frames keep arriving ($f1 → $f2)" || fail "frame delivery stalled"
+
+# --- Rotation coordinator ------------------------------------------------------
+# The simulator boots in portrait: capture 90°; preview 0° without a layer
+# (as documented) and 90° for the app's preview layer.
+wait_field rotationCapture 90 && [ "$(field rotationPreview)" = "0" ] \
+    && pass "rotation coordinator: portrait capture angle 90°, no-layer preview 0°" \
+    || fail "rotation coordinator: capture '$(field rotationCapture)', preview '$(field rotationPreview)'"
+wait_field rotationPreviewLayer 90 && pass "rotation coordinator: preview layer angle 90°" \
+    || fail "rotation coordinator: preview layer '$(field rotationPreviewLayer)'"
+
+# --- Launch arguments and environment --------------------------------------------
+launch_env FIXTURE_ECHO=hello -- -fixtureArg "two words"
+wait_field launchArgs "-fixtureArg|two words" && pass "launch passes arguments after -- to the app" \
+    || fail "launch arguments: '$(field launchArgs)'"
+[ "$(field echoEnv)" = "hello" ] && [ "$(field device)" = "Static Sim Cam (Back)" ] \
+    && pass "launch --env reaches the app, alongside the injection" || fail "launch --env: '$(field echoEnv)'"
+
+# --- Zoom ---------------------------------------------------------------------------
+launch_env FIXTURE_ZOOM=2.5
+wait_field zoom 2.5 && pass "zoom factor is stored and read back" || fail "zoom readback"
+launch_env FIXTURE_ZOOM=100
+wait_field zoom 16.0 && pass "zoom factor is clamped to the device's range" || fail "zoom clamp"
+launch_env FIXTURE_ZOOM_RAMP=4
+wait_field zoom 4.0 && wait_field ramping false && [ "$(field zoomUpdates)" -gt 3 ] \
+    && pass "zoom ramp reaches its target with KVO updates ($(field zoomUpdates))" || fail "zoom ramp"
 
 # --- Live source changes + metadata -----------------------------------------
 "$BIN" set qr:hello-e2e --device "$UDID" >/dev/null
@@ -143,6 +176,8 @@ else
 fi
 [ "$(field photoRaw)" = "1200x900 exif 1" ] && pass "unrotated photo: upright pixels, EXIF 1" \
     || fail "unrotated photo: got '$(field photoRaw)'"
+[ -z "$(field photoDateTimeOriginal)" ] && [ "$(field photoMakerNote)" = "false" ] \
+    && pass "default photo metadata is minimal" || fail "default photo metadata"
 
 # Portrait capture (rotation 90): pixels in sensor orientation + EXIF 6, so the
 # displayed photo is exactly the configured frame. The grid's red corner must
@@ -157,6 +192,38 @@ if [ "${oriented%% *}" = "640x480" ] && color_near "$topleft" "#FF0000" 12; then
 else
     fail "rotation 90: displayed '$oriented', top-left '$topleft'"
 fi
+
+# The same, with the angle taken from the rotation coordinator (as apps do).
+launch_env FIXTURE_CAPTURE_PHOTO=1 FIXTURE_PHOTO_ROTATION=coordinator
+wait_field photoRaw "480x640 exif 6" && pass "rotation coordinator angle gives a portrait photo (EXIF 6)" \
+    || fail "coordinator photo: raw '$(field photoRaw)'"
+
+# --- Realistic photo metadata ----------------------------------------------------
+echo '{"{Exif}": {"LensModel": "e2e lens"}}' > "$WORK/meta.json"
+"$BIN" set --photo-metadata iphone-location --photo-metadata-file "$WORK/meta.json" --device "$UDID" >/dev/null
+launch_env FIXTURE_CAPTURE_PHOTO=1
+wait_field photoMakerNote true && [ -n "$(field photoDateTimeOriginal)" ] && [ -n "$(field photoOffsetTimeOriginal)" ] \
+    && pass "iphone metadata: capture time, offset and MakerNote" || fail "iphone metadata"
+[ "$(field photoGPSLatitude)" = "37.3349" ] && [ "$(field photoLensModel)" = "e2e lens" ] \
+    && pass "iphone-location metadata: GPS, with file overrides applied" \
+    || fail "metadata GPS/overrides: lat '$(field photoGPSLatitude)', lens '$(field photoLensModel)'"
+"$BIN" set --photo-metadata minimal --device "$UDID" >/dev/null
+
+# --- Multi-lens devices -----------------------------------------------------------
+launch_env FIXTURE_DEVICE_TYPE=triple
+wait_field device "none (no AVCaptureDevice)" && pass "no triple camera unless lenses are configured" \
+    || fail "unexpected triple camera: '$(field device)'"
+"$BIN" set --lenses ultrawide,wide,tele --device "$UDID" >/dev/null
+launch_env FIXTURE_DEVICE_TYPE=triple FIXTURE_ZOOM=6.5 FIXTURE_CAPTURE_PHOTO=1
+wait_field device "Static Sim Cam (Back Triple)" && [ "$(field virtual)" = "true" ] \
+    && [ "$(field switchOver)" = "2,6" ] && [ "$(field zoomRange)" = "1.0-32.0" ] \
+    && pass "triple camera: virtual, switch-over at 2 and 6, zoom 1-32" \
+    || fail "triple camera: $(field device) virtual=$(field virtual) switchOver=$(field switchOver) range=$(field zoomRange)"
+[ "$(field constituents)" = "AVCaptureDeviceTypeBuiltInUltraWideCamera,AVCaptureDeviceTypeBuiltInWideAngleCamera,AVCaptureDeviceTypeBuiltInTelephotoCamera" ] \
+    && pass "triple camera: ultra wide, wide and telephoto constituents" || fail "constituents: '$(field constituents)'"
+wait_field photoSourceDeviceType AVCaptureDeviceTypeBuiltInTelephotoCamera \
+    && pass "triple camera at 6.5x captures from the telephoto lens" || fail "photo source lens"
+"$BIN" set --lenses wide --device "$UDID" >/dev/null
 
 # --- Simulator-wide injection (arm) -----------------------------------------------
 # A plain `simctl launch` with no SIMCTL_CHILD_ variables, as a tap on the home

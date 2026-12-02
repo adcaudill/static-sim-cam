@@ -25,6 +25,22 @@ public enum InjectionEnvironment {
         ["TEST_RUNNER_" + dylibKey: dylib.path, "TEST_RUNNER_" + configKey: config.path]
     }
 
+    /// The injection variables plus the caller's own `KEY=VALUE` pairs for one
+    /// launch. A caller-supplied DYLD_INSERT_LIBRARIES is kept, with ours
+    /// added; our config path always wins.
+    public static func launchVariables(dylib: URL, config: URL, extra: [String]) throws -> [String: String] {
+        var env: [String: String] = [:]
+        for pair in extra {
+            guard let eq = pair.firstIndex(of: "="), eq != pair.startIndex else {
+                throw StaticSimCamError.invalidArgument("--env expects KEY=VALUE, got '\(pair)'")
+            }
+            env[String(pair[..<eq])] = String(pair[pair.index(after: eq)...])
+        }
+        env[dyldKey] = adding(dylib.path, to: env[dyldKey])
+        env[configKey] = config.path
+        return env
+    }
+
     public static func adding(_ path: String, to current: String?) -> String {
         var entries = split(current).filter { !isOurs($0) }
         entries.append(path)

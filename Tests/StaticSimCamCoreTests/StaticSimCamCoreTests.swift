@@ -166,3 +166,71 @@ import Testing
         #expect(DylibLocator.currentExecutable().path.hasPrefix("/"))
     }
 }
+
+@Suite struct CameraSettingsTests {
+    @Test func lensesParseToCanonicalOrder() throws {
+        #expect(try Lens.parse("tele, wide,ULTRAWIDE") == ["ultrawide", "wide", "tele"])
+        #expect(throws: StaticSimCamError.self) { try Lens.parse("ultrawide,tele") }  // no wide
+        #expect(throws: StaticSimCamError.self) { try Lens.parse("wide,fisheye") }
+    }
+
+    @Test func settingsRoundTripThroughTheDylibParser() throws {
+        let overrides = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"{Exif}": {"LensModel": "x"}}"#.utf8))
+        let config = CameraConfig(lenses: ["ultrawide", "wide", "tele"],
+                                  photoMetadata: PhotoMetadata(profile: "iphone-location", properties: overrides))
+        try config.validate()
+        let parsed = try SSCConfig(jsonData: config.encoded())
+        #expect(parsed.lenses == ["ultrawide", "wide", "tele"])
+        #expect(parsed.photoMetadataProfile == "iphone-location")
+        #expect((parsed.photoMetadataProperties?["{Exif}"] as? [String: String])?["LensModel"] == "x")
+        #expect(try CameraConfig.load(json: config.encoded()) == config)
+    }
+
+    @Test func defaultsWhenAbsent() throws {
+        let parsed = try SSCConfig(jsonData: CameraConfig().encoded())
+        #expect(parsed.lenses == ["wide"])
+        #expect(parsed.photoMetadataProfile == "minimal")
+        #expect(parsed.photoMetadataProperties == nil)
+    }
+
+    @Test func dylibParserRejectsBadSettings() {
+        let bad = [
+            #"{"schemaVersion": 1, "lenses": ["tele"]}"#,
+            #"{"schemaVersion": 1, "lenses": "wide"}"#,
+            #"{"schemaVersion": 1, "photoMetadata": {"profile": "android"}}"#,
+            #"{"schemaVersion": 1, "photoMetadata": {"profile": "iphone", "properties": [1]}}"#,
+        ]
+        for json in bad {
+            #expect(throws: (any Error).self, "\(json)") { try SSCConfig(jsonData: Data(json.utf8)) }
+        }
+    }
+}
+
+@Suite struct LaunchEnvironmentTests {
+    let dylib = URL(fileURLWithPath: "/opt/ssc/lib/static-sim-cam/libStaticSimCam.dylib")
+    let config = URL(fileURLWithPath: "/state/config.json")
+
+    @Test func extraVariablesAreAdded() throws {
+        let env = try InjectionEnvironment.launchVariables(dylib: dylib, config: config, extra: ["A=1", "B=x=y"])
+        #expect(env["A"] == "1")
+        #expect(env["B"] == "x=y")
+        #expect(env["DYLD_INSERT_LIBRARIES"] == dylib.path)
+        #expect(env["STATIC_SIM_CAM_CONFIG"] == config.path)
+    }
+
+    @Test func callerDyldInsertIsMergedAndConfigWins() throws {
+        let env = try InjectionEnvironment.launchVariables(
+            dylib: dylib, config: config,
+            extra: ["DYLD_INSERT_LIBRARIES=/other/lib.dylib", "STATIC_SIM_CAM_CONFIG=/elsewhere"])
+        #expect(env["DYLD_INSERT_LIBRARIES"] == "/other/lib.dylib:\(dylib.path)")
+        #expect(env["STATIC_SIM_CAM_CONFIG"] == config.path)
+    }
+
+    @Test func malformedPairsAreRejected() {
+        for bad in ["NOEQUALS", "=value"] {
+            #expect(throws: StaticSimCamError.self) {
+                try InjectionEnvironment.launchVariables(dylib: dylib, config: config, extra: [bad])
+            }
+        }
+    }
+}

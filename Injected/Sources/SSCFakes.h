@@ -10,6 +10,11 @@ NS_ASSUME_NONNULL_BEGIN
 @interface SSCDevice : AVCaptureDevice
 /// "back" or "front" — the SSCFrameStore position this device shows.
 @property (nonatomic, readonly) NSString *storePosition;
+/// wide | ultrawide | tele, or triple | dualWide | dual for virtual devices.
+@property (nonatomic, readonly) NSString *lens;
+/// The lens capturing at the current zoom: the device's own lens, a virtual
+/// device's constituent, or "front".
+@property (nonatomic, readonly) NSString *activeLens;
 @end
 
 @interface SSCDeviceFormat : AVCaptureDeviceFormat
@@ -42,9 +47,24 @@ NS_ASSUME_NONNULL_BEGIN
 @interface SSCCodeObject : AVMetadataMachineReadableCodeObject
 @end
 
-/// The fixed back/front fake devices (process-lifetime singletons).
+/// Optics of a lens (wide, ultrawide, tele, front), for device properties and
+/// photo EXIF. Typical of a recent iPhone; they only need to be plausible.
+typedef struct {
+    float aperture;     // f-number
+    float focalLength;  // mm
+    int focal35mm;      // 35 mm equivalent
+} SSCOptics;
+SSCOptics SSCOpticsForLens(NSString *lens);
+
+/// The back wide / front fake devices (process-lifetime singletons).
 SSCDevice *SSCDeviceForPosition(AVCaptureDevicePosition position);
+/// The back device for a lens (wide, ultrawide, tele, triple, dualWide, dual).
+SSCDevice *SSCDeviceForLens(NSString *lens);
+/// The devices the current config exposes: back wide first, then any other
+/// lenses and their virtual device, then front.
 NSArray<SSCDevice *> *SSCAllDevices(void);
+/// A visible device of `type` at `position` (any position if unspecified), or nil.
+SSCDevice * _Nullable SSCDeviceWithType(AVCaptureDeviceType type, AVCaptureDevicePosition position);
 
 SSCDeviceInput *SSCMakeDeviceInput(SSCDevice *device);
 /// The fake input's port for `mediaType` (video or metadataObject), or nil if

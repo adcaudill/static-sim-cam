@@ -58,7 +58,7 @@ static CMVideoDimensions SSCDimensions(void) {
 - (BOOL)isVideoStabilizationModeSupported:(AVCaptureVideoStabilizationMode)m {
     return m == AVCaptureVideoStabilizationModeOff;
 }
-- (CGFloat)videoMaxZoomFactor { return 1; }
+- (CGFloat)videoMaxZoomFactor { return 32; }  // covers every device's maxAvailableVideoZoomFactor
 - (CGFloat)videoZoomFactorUpscaleThreshold { return 1; }
 - (CMTime)minExposureDuration { return CMTimeMake(1, 8000); }
 - (CMTime)maxExposureDuration { return CMTimeMake(1, kFPS); }
@@ -96,8 +96,25 @@ static CMVideoDimensions SSCDimensions(void) {
 
 #pragma mark - Device
 
+SSCOptics SSCOpticsForLens(NSString *lens) {
+    if ([lens isEqualToString:@"front"]) return (SSCOptics){1.9f, 2.69f, 23};
+    if ([lens isEqualToString:@"ultrawide"]) return (SSCOptics){2.2f, 2.22f, 13};
+    if ([lens isEqualToString:@"tele"]) return (SSCOptics){2.8f, 9.0f, 77};
+    return (SSCOptics){1.78f, 6.765f, 24};
+}
+
+/// Zoom range: 1 up to 16× the wide camera's field of view. A virtual device
+/// whose widest lens is the ultra wide starts at 0.5× (zoom factor 1), so its
+/// factors are doubled.
+static const CGFloat kMaxZoomOverWide = 16;
+
 @implementation SSCDevice {
     AVCaptureDevicePosition _position;
+    NSString *_lens;  // wide | ultrawide | tele | triple | dualWide | dual
+    CGFloat _zoom;
+    CGFloat _rampTarget;
+    float _rampRate;
+    dispatch_source_t _rampTimer;
 }
 
 static SSCDeviceFormat *SSCSharedFormat(void) {
@@ -107,23 +124,86 @@ static SSCDeviceFormat *SSCSharedFormat(void) {
     return format;
 }
 
++ (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key {
+    // Posted manually from the setters below.
+    if ([key isEqualToString:@"videoZoomFactor"] || [key isEqualToString:@"rampingVideoZoom"]) return NO;
+    return [super automaticallyNotifiesObserversForKey:key];
+}
+
 - (NSString *)storePosition { return _position == AVCaptureDevicePositionFront ? @"front" : @"back"; }
 - (BOOL)isFront { return _position == AVCaptureDevicePositionFront; }
+- (NSString *)lens { return _lens; }
+- (BOOL)isVirtualDevice { return [@[@"triple", @"dualWide", @"dual"] containsObject:_lens]; }
 
-- (NSString *)uniqueID { return self.isFront ? @"static-sim-cam.front" : @"static-sim-cam.back"; }
+- (NSString *)uniqueID {
+    if (self.isFront) return @"static-sim-cam.front";
+    return [_lens isEqualToString:@"wide"] ? @"static-sim-cam.back" : [@"static-sim-cam.back." stringByAppendingString:_lens];
+}
 - (NSString *)modelID { return @"StaticSimCam"; }
-- (NSString *)localizedName { return self.isFront ? @"Static Sim Cam (Front)" : @"Static Sim Cam (Back)"; }
+- (NSString *)localizedName {
+    if (self.isFront) return @"Static Sim Cam (Front)";
+    NSDictionary *names = @{@"wide": @"Back", @"ultrawide": @"Back Ultra Wide", @"tele": @"Back Telephoto",
+                            @"triple": @"Back Triple", @"dualWide": @"Back Dual Wide", @"dual": @"Back Dual"};
+    return [NSString stringWithFormat:@"Static Sim Cam (%@)", names[_lens]];
+}
 - (NSString *)manufacturer { return @"static-sim-cam"; }
 - (AVCaptureDevicePosition)position { return _position; }
-- (AVCaptureDeviceType)deviceType { return AVCaptureDeviceTypeBuiltInWideAngleCamera; }
+- (AVCaptureDeviceType)deviceType {
+    NSDictionary *types = @{@"wide": AVCaptureDeviceTypeBuiltInWideAngleCamera,
+                            @"ultrawide": AVCaptureDeviceTypeBuiltInUltraWideCamera,
+                            @"tele": AVCaptureDeviceTypeBuiltInTelephotoCamera,
+                            @"triple": AVCaptureDeviceTypeBuiltInTripleCamera,
+                            @"dualWide": AVCaptureDeviceTypeBuiltInDualWideCamera,
+                            @"dual": AVCaptureDeviceTypeBuiltInDualCamera};
+    return types[_lens];
+}
 - (BOOL)hasMediaType:(AVMediaType)t { return [t isEqualToString:AVMediaTypeVideo]; }
 - (BOOL)isConnected { return YES; }
 - (BOOL)isSuspended { return NO; }
 - (BOOL)isInUseByAnotherApplication { return NO; }
-- (BOOL)isVirtualDevice { return NO; }
-- (NSArray *)constituentDevices { return @[]; }
-- (NSArray<NSNumber *> *)virtualDeviceSwitchOverVideoZoomFactors { return @[]; }
 - (BOOL)supportsAVCaptureSessionPreset:(AVCaptureSessionPreset)p { return YES; }
+
+#pragma mark Virtual devices
+
+/// Physical lenses behind a virtual device, widest first.
+- (NSArray<NSString *> *)constituentLenses {
+    if ([_lens isEqualToString:@"triple"]) return @[@"ultrawide", @"wide", @"tele"];
+    if ([_lens isEqualToString:@"dualWide"]) return @[@"ultrawide", @"wide"];
+    if ([_lens isEqualToString:@"dual"]) return @[@"wide", @"tele"];
+    return @[];
+}
+- (NSArray<AVCaptureDevice *> *)constituentDevices {
+    NSMutableArray *devices = [NSMutableArray array];
+    for (NSString *lens in self.constituentLenses) [devices addObject:SSCDeviceForLens(lens)];
+    return devices;
+}
+/// Zoom factors at which the next lens takes over: ultra wide → wide at 2
+/// (1× in UI terms), wide → tele (3×) at 3× the wide's factor.
+- (NSArray<NSNumber *> *)virtualDeviceSwitchOverVideoZoomFactors {
+    if ([_lens isEqualToString:@"triple"]) return @[@2, @6];
+    if ([_lens isEqualToString:@"dualWide"]) return @[@2];
+    if ([_lens isEqualToString:@"dual"]) return @[@3];
+    return @[];
+}
+/// The lens a capture comes from at the current zoom (the device itself if physical).
+- (NSString *)activeLens {
+    NSArray<NSString *> *lenses = self.constituentLenses;
+    if (lenses.count == 0) return self.isFront ? @"front" : _lens;
+    NSArray<NSNumber *> *switchOver = self.virtualDeviceSwitchOverVideoZoomFactors;
+    CGFloat zoom = self.videoZoomFactor;
+    NSUInteger i = 0;
+    while (i < switchOver.count && zoom >= switchOver[i].doubleValue) i++;
+    return lenses[i];
+}
+- (AVCaptureDeviceType)activePrimaryConstituentDeviceType {
+    return self.isVirtualDevice ? SSCDeviceForLens(self.activeLens).deviceType : self.deviceType;
+}
+- (AVCaptureDevice *)activePrimaryConstituentDevice {
+    return self.isVirtualDevice ? SSCDeviceForLens(self.activeLens) : nil;
+}
+- (float)lensAperture { return SSCOpticsForLens(self.activeLens).aperture; }
+
+#pragma mark Formats
 
 - (NSArray<AVCaptureDeviceFormat *> *)formats { return @[SSCSharedFormat()]; }
 - (AVCaptureDeviceFormat *)activeFormat { return SSCSharedFormat(); }
@@ -158,7 +238,6 @@ static SSCDeviceFormat *SSCSharedFormat(void) {
 - (BOOL)isSmoothAutoFocusSupported { return NO; }
 - (BOOL)isLockingFocusWithCustomLensPositionSupported { return NO; }
 - (float)lensPosition { return 0.5f; }
-- (float)lensAperture { return 1.8f; }
 - (NSInteger)minimumFocusDistance { return 100; }
 
 - (BOOL)isExposureModeSupported:(AVCaptureExposureMode)m { return YES; }
@@ -183,14 +262,76 @@ static SSCDeviceFormat *SSCSharedFormat(void) {
 - (void)setWhiteBalanceMode:(AVCaptureWhiteBalanceMode)m {}
 - (BOOL)isAdjustingWhiteBalance { return NO; }
 
-- (CGFloat)videoZoomFactor { return 1; }
-- (void)setVideoZoomFactor:(CGFloat)f {}
-- (void)rampToVideoZoomFactor:(CGFloat)f withRate:(float)r {}
-- (void)cancelVideoZoomRamp {}
-- (BOOL)isRampingVideoZoom { return NO; }
+#pragma mark Zoom
+
+// The zoom factor is stored and reported back (and selects the active lens of
+// a virtual device). Frames are not cropped: they stay exactly as configured.
+
 - (CGFloat)minAvailableVideoZoomFactor { return 1; }
-- (CGFloat)maxAvailableVideoZoomFactor { return 1; }
-- (CGFloat)displayVideoZoomFactorMultiplier { return 1; }
+- (CGFloat)maxAvailableVideoZoomFactor {
+    BOOL startsUltraWide = [@[@"triple", @"dualWide"] containsObject:_lens];
+    return kMaxZoomOverWide * (startsUltraWide ? 2 : 1);
+}
+- (CGFloat)displayVideoZoomFactorMultiplier {
+    return [@[@"triple", @"dualWide"] containsObject:_lens] ? 0.5 : 1;
+}
+- (CGFloat)videoZoomFactor { @synchronized (self) { return _zoom > 0 ? _zoom : 1; } }
+
+- (void)storeZoom:(CGFloat)factor {
+    factor = MIN(MAX(factor, self.minAvailableVideoZoomFactor), self.maxAvailableVideoZoomFactor);
+    @synchronized (self) { if (factor == (_zoom > 0 ? _zoom : 1)) return; }
+    [self willChangeValueForKey:@"videoZoomFactor"];
+    @synchronized (self) { _zoom = factor; }
+    [self didChangeValueForKey:@"videoZoomFactor"];
+}
+
+- (void)setRamping:(BOOL)ramping {
+    if (ramping == self.isRampingVideoZoom) return;
+    [self willChangeValueForKey:@"rampingVideoZoom"];
+    @synchronized (self) {
+        if (!ramping && _rampTimer) { dispatch_source_cancel(_rampTimer); _rampTimer = nil; }
+    }
+    [self didChangeValueForKey:@"rampingVideoZoom"];
+}
+
+- (void)setVideoZoomFactor:(CGFloat)factor {
+    [self setRamping:NO];
+    [self storeZoom:factor];
+}
+
+- (BOOL)isRampingVideoZoom { @synchronized (self) { return _rampTimer != nil; } }
+- (void)cancelVideoZoomRamp { [self setRamping:NO]; }
+
+/// `rate` is in powers of two per second, as in AVFoundation.
+- (void)rampToVideoZoomFactor:(CGFloat)factor withRate:(float)rate {
+    factor = MIN(MAX(factor, self.minAvailableVideoZoomFactor), self.maxAvailableVideoZoomFactor);
+    if (rate <= 0) { [self setVideoZoomFactor:factor]; return; }
+    [self setRamping:NO];
+    [self willChangeValueForKey:@"rampingVideoZoom"];
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    @synchronized (self) {
+        _rampTarget = factor;
+        _rampRate = rate;
+        _rampTimer = timer;
+    }
+    [self didChangeValueForKey:@"rampingVideoZoom"];
+    const double tick = 1.0 / 60;
+    __weak SSCDevice *weakSelf = self;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(tick * NSEC_PER_SEC)),
+                              (uint64_t)(tick * NSEC_PER_SEC), NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        SSCDevice *device = weakSelf;
+        if (!device) return;
+        CGFloat target, current = device.videoZoomFactor;
+        float r;
+        @synchronized (device) { target = device->_rampTarget; r = device->_rampRate; }
+        CGFloat step = pow(2.0, r * tick);
+        CGFloat next = target > current ? MIN(current * step, target) : MAX(current / step, target);
+        [device storeZoom:next];
+        if (next == target) [device setRamping:NO];
+    });
+    dispatch_resume(timer);
+}
 
 - (BOOL)isSubjectAreaChangeMonitoringEnabled { return NO; }
 - (void)setSubjectAreaChangeMonitoringEnabled:(BOOL)e {}
@@ -215,25 +356,60 @@ static SSCDeviceFormat *SSCSharedFormat(void) {
     return [NSString stringWithFormat:@"<SSCDevice %@ (static-sim-cam)>", self.localizedName];
 }
 
-static SSCDevice *SSCCreateDevice(AVCaptureDevicePosition position) {
+static SSCDevice *SSCCreateDevice(AVCaptureDevicePosition position, NSString *lens) {
     SSCDevice *d = [SSCDevice alloc];
     d->_position = position;
+    d->_lens = lens;
+    d->_zoom = 1;
     return d;
 }
 @end
 
+/// Every fake device that can exist, created once so identities are stable.
+/// Which ones are visible depends on the config's lenses (SSCAllDevices).
+static NSDictionary<NSString *, SSCDevice *> *SSCDeviceRegistry(void) {
+    static NSDictionary *registry;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableDictionary *r = [NSMutableDictionary dictionary];
+        r[@"front"] = SSCCreateDevice(AVCaptureDevicePositionFront, @"wide");
+        for (NSString *lens in @[@"wide", @"ultrawide", @"tele", @"triple", @"dualWide", @"dual"]) {
+            r[lens] = SSCCreateDevice(AVCaptureDevicePositionBack, lens);
+        }
+        registry = r;
+    });
+    return registry;
+}
+
+SSCDevice *SSCDeviceForLens(NSString *lens) { return SSCDeviceRegistry()[lens]; }
+
 SSCDevice *SSCDeviceForPosition(AVCaptureDevicePosition position) {
-    NSArray<SSCDevice *> *all = SSCAllDevices();
-    return position == AVCaptureDevicePositionFront ? all[1] : all[0];
+    return SSCDeviceRegistry()[position == AVCaptureDevicePositionFront ? @"front" : @"wide"];
 }
 
 NSArray<SSCDevice *> *SSCAllDevices(void) {
-    static NSArray<SSCDevice *> *devices;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        devices = @[SSCCreateDevice(AVCaptureDevicePositionBack), SSCCreateDevice(AVCaptureDevicePositionFront)];
-    });
+    NSArray<NSString *> *lenses = [SSCFrameStore shared].config.lenses;
+    NSMutableArray *devices = [NSMutableArray array];
+    // Virtual device first: it's what an app asking for the best back camera gets.
+    NSString *virtual = nil;
+    if (lenses.count == 3) virtual = @"triple";
+    else if ([lenses containsObject:@"ultrawide"] && lenses.count == 2) virtual = @"dualWide";
+    else if ([lenses containsObject:@"tele"] && lenses.count == 2) virtual = @"dual";
+    if (virtual) [devices addObject:SSCDeviceForLens(virtual)];
+    for (NSString *lens in lenses) [devices addObject:SSCDeviceForLens(lens)];
+    [devices addObject:SSCDeviceForPosition(AVCaptureDevicePositionFront)];
+    // Keep the back wide camera first among physical devices for callers that take .first.
+    [devices removeObject:SSCDeviceForPosition(AVCaptureDevicePositionBack)];
+    [devices insertObject:SSCDeviceForPosition(AVCaptureDevicePositionBack) atIndex:0];
     return devices;
+}
+
+SSCDevice *SSCDeviceWithType(AVCaptureDeviceType type, AVCaptureDevicePosition position) {
+    for (SSCDevice *d in SSCAllDevices()) {
+        if (![d.deviceType isEqualToString:type]) continue;
+        if (position == AVCaptureDevicePositionUnspecified || d.position == position) return d;
+    }
+    return nil;
 }
 
 #pragma mark - Input
@@ -249,7 +425,7 @@ NSArray<SSCDevice *> *SSCAllDevices(void) {
 - (BOOL)isEnabled { return _enabled; }
 - (void)setEnabled:(BOOL)e { _enabled = e; }
 - (CMClockRef)clock { return CMClockGetHostTimeClock(); }
-- (AVCaptureDeviceType)sourceDeviceType { return AVCaptureDeviceTypeBuiltInWideAngleCamera; }
+- (AVCaptureDeviceType)sourceDeviceType { return _input.device.deviceType; }
 - (AVCaptureDevicePosition)sourceDevicePosition { return _input.device.position; }
 - (NSString *)description { return [NSString stringWithFormat:@"<SSCInputPort %@ %@>", _mediaType, _input]; }
 @end

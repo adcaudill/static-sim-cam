@@ -276,6 +276,7 @@ static NSArray<SSCDetectedCode *> *SSCDetectCodes(CVPixelBufferRef bgra) {
     return self;
 }
 
+- (SSCConfig *)config { __block SSCConfig *c; dispatch_sync(_queue, ^{ c = self->_config; }); return c; }
 - (size_t)width { __block size_t v; dispatch_sync(_queue, ^{ v = self->_width; }); return v; }
 - (size_t)height { __block size_t v; dispatch_sync(_queue, ^{ v = self->_height; }); return v; }
 

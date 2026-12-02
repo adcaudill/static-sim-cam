@@ -10,6 +10,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
+#import "SSCRender.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -43,6 +44,9 @@ extern NSNotificationName const SSCFrameStoreDidChangeNotification;
 
 /// Barcodes visible in the current frame for `position`.
 - (NSArray<SSCDetectedCode *> *)codesForPosition:(NSString *)position;
+
+/// The current config (immutable; replaced on reload).
+@property (nonatomic, readonly) SSCConfig *config;
 
 @property (nonatomic, readonly) size_t width;
 @property (nonatomic, readonly) size_t height;

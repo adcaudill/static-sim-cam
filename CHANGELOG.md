@@ -5,7 +5,9 @@ All notable changes are recorded here. Versions follow
 change the CLI's behaviour; exit codes and `--json` fields stay backward
 compatible.
 
-## Unreleased (0.1.0)
+## Unreleased
+
+## 0.1.0 - 2026-12-01
 
 First release.
 
@@ -19,4 +21,5 @@ First release.
   output (hardware-style orientation encoding).
 - XCUITest support through `env --xctest` and an `XCUIApplication` helper.
 - Verified with expo-camera and react-native-vision-camera.
-- Signed (Developer ID) and notarized release builds.
+- Signed (Developer ID) and notarized release builds, installable with
+  Homebrew (`brew install adcaudill/tap/static-sim-cam`).

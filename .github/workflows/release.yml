@@ -1,0 +1,133 @@
+name: Release
+
+# Builds, signs (Developer ID), notarizes and packages a release.
+#   - push a tag vX.Y.Z  -> draft GitHub release with the tarball attached
+#   - workflow_dispatch  -> same build, kept as a workflow artifact only
+#     (a dry run of the signing + notarization pipeline)
+#
+# The job runs in the `release` environment, which holds the signing secrets,
+# requires approval before it starts and can only deploy from main or v* tags.
+# Secrets (environment `release`):
+#   DEVELOPER_ID_P12_BASE64   Developer ID Application cert + key, base64 .p12
+#   DEVELOPER_ID_P12_PASSWORD its password
+#   NOTARY_KEY_P8             App Store Connect API key (.p8 contents)
+#   NOTARY_KEY_ID, NOTARY_ISSUER_ID
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp (no leading v), e.g. 0.1.0-rc.1"
+        required: true
+
+# Never cancel a release mid-notarization.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write  # create the draft release
+    env:
+      EXPECTED_TEAM_ID: 2QZH4ZXY32
+    # Actions are pinned to commits here: this job holds the signing secrets.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$INPUT_VERSION"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Releasing $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Toolchain
+        run: xcodebuild -version && swift --version
+
+      # Before any secret is touched.
+      - name: Unit tests
+        run: make test
+
+      # A throwaway keychain holding only the Developer ID identity, deleted
+      # in the last step.
+      - name: Import signing identity
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$P12_PASSWORD" \
+            -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          # Intermediates, in case the image lacks them (codesign needs the chain).
+          for ca in DeveloperIDCA DeveloperIDG2CA; do
+            curl -fsSL "https://www.apple.com/certificateauthority/$ca.cer" -o "$RUNNER_TEMP/$ca.cer"
+            security import "$RUNNER_TEMP/$ca.cer" -k "$keychain" || true
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+            -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Notary API key
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          (umask 077; printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary-key.p8")
+          echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize, package
+        id: dist
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          tarball="$(Scripts/release.sh "$VERSION")"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: static-sim-cam-${{ env.VERSION }}
+          path: |
+            ${{ steps.dist.outputs.tarball }}
+            ${{ steps.dist.outputs.tarball }}.sha256
+          if-no-files-found: error
+
+      # Draft, so publishing stays a manual step.
+      - name: Draft GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ steps.dist.outputs.tarball }}
+        run: |
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${prerelease[@]}" \
+            --title "static-sim-cam $VERSION" \
+            --generate-notes "$TARBALL" "$TARBALL.sha256"
+
+      - name: Remove keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"

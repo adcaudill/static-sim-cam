@@ -147,12 +147,13 @@ device would), and VisionCamera reports raw `1920x1440` with orientation
 
 ### CI
 
-Two workflows, both kept off the macOS runners unless they're needed:
+Three workflows. The first two stay off the macOS runners unless they're needed:
 
 | Workflow | Runs when | Jobs |
 |---|---|---|
-| `ci.yml` | pushes to `main` and PRs touching `Sources`, `Tests`, `Injected`, `Fixtures`, `Scripts`, `Makefile`, `Package.*` or the workflow; manual | `build-test` (unit tests, fat build, privacy, doctor) and `e2e` (smoke + XCUITest), in parallel |
+| `ci.yml` | pushes to `main` and PRs touching `Sources`, `Tests`, `Injected`, `Fixtures`, `Scripts`, `Makefile`, `Package.*` or the workflow; manual | `build-test` (unit tests, fat build, privacy, doctor, unsigned release dry run) and `e2e` (smoke + XCUITest), in parallel |
 | `compat.yml` | nightly if relevant files changed on `main` in the last 25 hours; PRs touching `Compat/` (except Markdown) or the workflow; manual | one job per compat app |
+| `release.yml` | `v*` tags; manual dry run from `main` | build, sign, notarize, draft release, behind the approval-gated `release` environment ([releasing.md](releasing.md)) |
 
 GitHub evaluates `pull_request` path filters against the *whole PR diff*, so
 on their own they re-run everything on every push to a PR that once touched a
@@ -173,8 +174,8 @@ slows builds about 6x.
   off: frames arrive as configured.
 - `AVCaptureMultiCamSession`, depth, RAW, Live Photos, movie recording and
   audio.
-- Third-party camera stacks (VisionCamera, expo-camera, Flutter `camera`,
-  ML Kit) are untested. They are the next compatibility targets.
+- Flutter `camera` and ML Kit are untested (VisionCamera and expo-camera are
+  covered by `Compat/`).
 
 ### Open questions
 
@@ -184,5 +185,4 @@ slows builds about 6x.
 - Maestro and other launchers are untested.
 - Which iOS simulator runtimes to support. Plan a CI matrix of 2–3 runtimes,
   because private-API drift is the main maintenance cost.
-- Signing and notarizing the release tarball (CLI + dylib) under the project's
-  Developer ID; Homebrew tap.
+- Homebrew tap. (Signing and notarization: [releasing.md](releasing.md).)

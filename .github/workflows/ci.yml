@@ -86,6 +86,11 @@ jobs:
       - name: Doctor (dylib found, iOS-Simulator platform, both slices)
         run: build/bin/static-sim-cam doctor
 
+      # The release pipeline minus the secrets (ad-hoc signed, not notarized),
+      # so a broken release script shows up here rather than after tagging.
+      - name: Release build (dry run)
+        run: SIGN_IDENTITY=- NOTARIZE=0 Scripts/release.sh 0.0.0-ci
+
   e2e:
     needs: changes
     if: needs.changes.outputs.run == 'true'

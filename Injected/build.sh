@@ -7,7 +7,6 @@
 #
 # Usage: Injected/build.sh [output-dir]   (default: build/lib/static-sim-cam)
 # Env:   ARCHS="arm64"                    to build a single slice
-#        CODESIGN_IDENTITY="Developer ID Application: …"  (default: ad-hoc)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -53,8 +52,8 @@ done
 
 xcrun lipo -create "${slices[@]}" -output "$OUT"
 
-# The simulator's dyld accepts ad-hoc signatures; release builds sign with
-# the project's Developer ID so the shipped dylib's provenance is checkable.
-codesign --force --timestamp=none --sign "${CODESIGN_IDENTITY:--}" "$OUT"
+# The simulator's dyld accepts ad-hoc signatures. Release builds re-sign
+# with the project's Developer ID (Scripts/release.sh).
+codesign --force --timestamp=none --sign - "$OUT"
 
 echo "$OUT"

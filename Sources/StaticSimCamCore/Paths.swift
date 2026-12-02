@@ -38,7 +38,7 @@ public enum DylibLocator {
 
     public static func candidates(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        executable: URL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        executable: URL = currentExecutable()
     ) -> [URL] {
         var result: [URL] = []
         if let override = environment["STATIC_SIM_CAM_DYLIB"], !override.isEmpty {
@@ -50,6 +50,14 @@ public enum DylibLocator {
         // Alongside the binary.
         result.append(bin.appendingPathComponent(fileName))
         return result
+    }
+
+    /// This process's executable, with symlinks resolved (a Homebrew-style
+    /// `bin/` symlink must lead to the real install prefix). Not argv[0]:
+    /// when run from PATH that is just "static-sim-cam".
+    public static func currentExecutable() -> URL {
+        let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath()
     }
 
     public static func locate(

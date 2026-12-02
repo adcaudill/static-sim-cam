@@ -16,5 +16,8 @@
     "typescript": "~6.0.3"
   },
   "scripts": {},
-  "private": true
+  "private": true,
+  "overrides": {
+    "minimatch@<11.0.10": "^11.0.10"
+  }
 }

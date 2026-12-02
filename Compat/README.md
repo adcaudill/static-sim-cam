@@ -39,7 +39,19 @@ CI (`.github/workflows/compat.yml`) runs nightly, but only when something
 relevant changed on `main` in the last day. It also runs on PRs that touch
 `Compat/`, but only for the pushes that actually change it, and on demand.
 
+Dependabot sends one grouped PR per app each month for minor and patch
+updates. Major upgrades (a new Expo SDK) are left for a deliberate
+`npx expo install --fix`.
+
 ## Notes
+
+### `minimatch` override
+
+Both apps override `minimatch` to a patched 11.x
+([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249),
+[GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)). Expo SDK 58 pulls in 10.x through `@expo/fingerprint`,
+and no fixed 10.x exists. The 11.x API used there is unchanged. Remove the
+override once Expo depends on a fixed version.
 
 ### VisionCamera `orientationSource`
 

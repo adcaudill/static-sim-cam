@@ -7,6 +7,10 @@ compatible.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-03
+
+Camera behaviour found missing when testing a real app.
+
 - `launch` passes arguments after `--` to the app, and `--env KEY=VALUE`
   (repeatable) adds environment variables. A `DYLD_INSERT_LIBRARIES` given
   this way is merged with the camera's (#13).

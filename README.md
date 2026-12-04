@@ -29,7 +29,7 @@ tarball. Both install the same build, signed with the project's Developer ID
 and notarized:
 
 ```sh
-V=0.1.0
+V=0.2.0
 curl -fsSLO "https://github.com/adcaudill/static-sim-cam/releases/download/v$V/static-sim-cam-$V-macos.tar.gz"
 shasum -a 256 static-sim-cam-$V-macos.tar.gz   # compare with the .sha256 on the release page
 mkdir -p ~/.local/opt && tar -xzf static-sim-cam-$V-macos.tar.gz -C ~/.local/opt

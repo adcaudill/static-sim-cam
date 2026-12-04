@@ -5,8 +5,10 @@ packaged by `.github/workflows/release.yml`, which runs `Scripts/release.sh`.
 
 ## Cutting a release
 
-Move the `Unreleased` entries in `CHANGELOG.md` under the new version and
-merge that to `main`, then tag it:
+In one PR, move the `Unreleased` entries in `CHANGELOG.md` under the new
+version, set `Sources/static-sim-cam/Version.swift` to `<version>-dev`, and
+update the version in the README's install snippet. Merge that to `main`, then
+tag it:
 
 ```sh
 git tag -s v0.1.0 -m "static-sim-cam 0.1.0"
@@ -82,5 +84,5 @@ NOTARIZE=0 Scripts/release.sh 0.1.0-rc.1      # sign only
   checked (`codesign -dv`), and a signed copy passes the e2e suites.
   Notarization only lists its x86_64 slice in the ticket.
 - Development builds (`make build`) stay ad-hoc signed and report version
-  `0.1.0-dev` from `Sources/static-sim-cam/Version.swift`. The release script
-  stamps that file for the build and then restores it.
+  `<version>-dev` from `Sources/static-sim-cam/Version.swift`. The release
+  script stamps that file for the build and then restores it.

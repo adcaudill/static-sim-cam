@@ -113,7 +113,7 @@ Example outputs:
 // env
 {"udid":"…","environment":{"DYLD_INSERT_LIBRARIES":"…","STATIC_SIM_CAM_CONFIG":"…"}}
 // doctor
-{"ok":true,"version":"0.1.0","checks":[{"name":"dylib","ok":true,"detail":"…"}, …]}
+{"ok":true,"version":"0.2.0","checks":[{"name":"dylib","ok":true,"detail":"…"}, …]}
 ```
 
 ## Troubleshooting
